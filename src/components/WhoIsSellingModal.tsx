@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Crown, Lock, User, AlertTriangle, Delete, Ban, Check } from 'lucide-react';
 import type { Patron, Employe, CurrentUser } from '../lib/types';
-import { verifyPin, checkBruteForceStatus, registerFailedAttempt, resetFailedAttempts } from '../lib/security';
+import { verifyUserPinForBoutique, checkBruteForceStatus, registerFailedAttempt, resetFailedAttempts } from '../lib/security';
 import { speakFrench } from '../lib/speech';
 import { getAccord } from '../lib/accord';
 import { logAction } from '../lib/historique';
@@ -26,6 +26,14 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
   onClose,
   canClose = false,
 }) => {
+  const activeBoutiqueId = patron.id;
+  const mainPatronId = patron.parentId || patron.ownerId || (patron as any).patron_id || patron.id;
+  const boutiqueEmployes = employes.filter((e) =>
+    e.boutique_id
+      ? e.boutique_id === activeBoutiqueId
+      : !e.patron_id || e.patron_id === mainPatronId || e.patron_id === activeBoutiqueId
+  );
+
   const [selectedCandidate, setSelectedCandidate] = useState<{
     id: string;
     nom: string;
@@ -33,6 +41,8 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
     genre: 'femme' | 'homme';
     photo_url?: string;
     pin_hash: string;
+    pin_code?: string;
+    code_pin?: string;
   } | null>(null);
 
   const [enteredPin, setEnteredPin] = useState('');
@@ -60,6 +70,8 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
     genre: 'femme' | 'homme';
     photo_url?: string;
     pin_hash: string;
+    pin_code?: string;
+    code_pin?: string;
   }) => {
     if (bruteForceInfo.isLocked) return;
     setSelectedCandidate(candidate);
@@ -88,16 +100,18 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
     setIsChecking(true);
     setErrorMsg(null);
 
+    let remoteEmpData: any = null;
     if (selectedCandidate.role !== 'patron') {
       try {
         if (typeof navigator !== 'undefined' && navigator.onLine) {
-          const { data: remoteEmp } = await supabase
+          const { data: remoteEmp, error: remoteEmpErr } = await supabase
             .from('employes')
-            .select('id, status, is_active')
+            .select('id, boutique_id, patron_id, pin_hash, pin_code, code_pin, status, is_active')
             .eq('id', selectedCandidate.id)
             .maybeSingle();
 
-          if (remoteEmp) {
+          if (!remoteEmpErr && remoteEmp) {
+            remoteEmpData = remoteEmp;
             const isBlocked =
               remoteEmp.status === 'blocked' ||
               remoteEmp.status === 'bloqué' ||
@@ -109,7 +123,7 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
               setIsChecking(false);
               return;
             }
-          } else if (!remoteEmp) {
+          } else if (!remoteEmpErr && !remoteEmp) {
             setErrorMsg("Compte supprimé.");
             speakFrench("Accès refusé, compte supprimé.");
             setIsChecking(false);
@@ -121,7 +135,33 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
       }
     }
 
-    const isMatch = await verifyPin(pin, selectedCandidate.pin_hash);
+    const localEmp = boutiqueEmployes.find((e) => e.id === selectedCandidate.id);
+    const verification = await verifyUserPinForBoutique({
+      pin,
+      role: selectedCandidate.role,
+      userId: selectedCandidate.id,
+      activeBoutiqueId,
+      mainPatronId,
+      patronPinCode: selectedCandidate.role === 'patron' ? patron.pin_code : undefined,
+      patronCodePin: selectedCandidate.role === 'patron' ? (patron.code_pin || patron.pin_code) : undefined,
+      patronPinHash: selectedCandidate.role === 'patron' ? patron.pin_hash : undefined,
+      employeRecord:
+        selectedCandidate.role !== 'patron' && (localEmp || remoteEmpData)
+          ? {
+              id: selectedCandidate.id,
+              boutique_id: remoteEmpData?.boutique_id ?? localEmp?.boutique_id ?? activeBoutiqueId,
+              patron_id: remoteEmpData?.patron_id ?? localEmp?.patron_id ?? mainPatronId,
+              pin_code: remoteEmpData?.pin_code ?? localEmp?.pin_code ?? selectedCandidate.pin_code,
+              code_pin: remoteEmpData?.code_pin ?? localEmp?.code_pin ?? selectedCandidate.code_pin,
+              pin_hash: remoteEmpData?.pin_hash ?? localEmp?.pin_hash ?? selectedCandidate.pin_hash,
+              status: remoteEmpData?.status ?? localEmp?.status,
+              is_active: remoteEmpData?.is_active ?? localEmp?.is_active,
+              is_blocked: localEmp?.is_blocked,
+              is_deleted: localEmp?.is_deleted,
+            }
+          : null,
+    });
+    const isMatch = verification.matched;
 
     if (isMatch) {
       resetFailedAttempts();
@@ -253,9 +293,9 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
               </button>
 
               {/* Employés */}
-              {employes.map((emp) => {
+              {boutiqueEmployes.map((emp) => {
                 const empAccord = getAccord(emp.genre);
-                const isBlocked = emp.is_blocked || emp.status === 'blocked' || emp.is_active === false || emp.is_deleted || emp.status === 'deleted';
+                const isBlocked = emp.is_blocked || emp.status === 'blocked' || (emp.status as any) === 'bloqué' || emp.is_active === false || emp.is_deleted || emp.status === 'deleted';
 
                 return (
                   <button
@@ -274,6 +314,8 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
                         genre: emp.genre,
                         photo_url: emp.photo_url,
                         pin_hash: emp.pin_hash,
+                        pin_code: emp.pin_code,
+                        code_pin: emp.code_pin,
                       });
                     }}
                     className={`p-5 rounded-2xl border-4 flex flex-col items-center justify-center transition-all transform active:scale-95 shadow-md relative ${

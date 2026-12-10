@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Lock, Shield, User, Delete, Check, AlertCircle, ArrowRight, RefreshCw, KeyRound } from 'lucide-react';
 import type { Patron, Employe, CurrentUser } from '../lib/types';
-import { verifyPin, checkBruteForceStatus, registerFailedAttempt, resetFailedAttempts } from '../lib/security';
+import { verifyUserPinForBoutique, checkBruteForceStatus, registerFailedAttempt, resetFailedAttempts } from '../lib/security';
 import { speakFrench } from '../lib/speech';
 import { supabase } from '../lib/supabase';
 import { db } from '../lib/db';
@@ -21,6 +21,14 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   onUnlock,
   onSwitchUser,
 }) => {
+  const activeBoutiqueId = patron.id;
+  const mainPatronId = patron.parentId || patron.ownerId || (patron as any).patron_id || patron.id;
+  const boutiqueEmployes = employes.filter((e) =>
+    e.boutique_id
+      ? e.boutique_id === activeBoutiqueId
+      : !e.patron_id || e.patron_id === mainPatronId || e.patron_id === activeBoutiqueId
+  );
+
   // Utilisateur actuellement sélectionné pour le déverrouillage
   const [selectedUser, setSelectedUser] = useState<{
     id: string;
@@ -45,8 +53,8 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
           code_pin: patron.code_pin || patron.pin_code,
         };
       }
-      const foundEmp = employes.find((e) => e.id === currentUser.id);
-      const isBlocked = foundEmp?.is_blocked || foundEmp?.status === 'blocked' || foundEmp?.is_active === false;
+      const foundEmp = boutiqueEmployes.find((e) => e.id === currentUser.id);
+      const isBlocked = foundEmp?.is_blocked || foundEmp?.status === 'blocked' || (foundEmp?.status as any) === 'bloqué' || foundEmp?.is_active === false;
       const isDeleted = foundEmp?.is_deleted || foundEmp?.status === 'deleted';
       if (foundEmp && !isBlocked && !isDeleted) {
         return {
@@ -111,8 +119,15 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
           code_pin: patron.code_pin || patron.pin_code || prev.code_pin,
         };
       }
-      const freshEmp = employes.find((e) => e.id === prev.id);
-      if (freshEmp && (prev.photo_url !== freshEmp.photo_url || prev.nom !== freshEmp.nom)) {
+      const freshEmp = boutiqueEmployes.find((e) => e.id === prev.id);
+      if (
+        freshEmp &&
+        (prev.photo_url !== freshEmp.photo_url ||
+          prev.nom !== freshEmp.nom ||
+          prev.pin_hash !== freshEmp.pin_hash ||
+          prev.pin_code !== freshEmp.pin_code ||
+          prev.code_pin !== freshEmp.code_pin)
+      ) {
         return {
           ...prev,
           nom: freshEmp.nom,
@@ -141,17 +156,19 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
       setIsVerifying(true);
       setErrorMsg(null);
 
+      let remoteEmpData: any = null;
       if (selectedUser.role !== 'patron') {
         // Vérification DIRECTE EN SUPABASE (multi-téléphones / temps réel)
         try {
           if (typeof navigator !== 'undefined' && navigator.onLine) {
-            const { data: remoteEmp } = await supabase
+            const { data: remoteEmp, error: remoteEmpErr } = await supabase
               .from('employes')
-              .select('id, status, is_active')
+              .select('id, boutique_id, patron_id, pin_hash, pin_code, code_pin, status, is_active')
               .eq('id', selectedUser.id)
               .maybeSingle();
 
-            if (remoteEmp) {
+            if (!remoteEmpErr && remoteEmp) {
+              remoteEmpData = remoteEmp;
               const isRemoteBlocked =
                 remoteEmp.status === 'blocked' ||
                 remoteEmp.status === 'bloqué' ||
@@ -165,7 +182,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                 setIsVerifying(false);
                 return;
               }
-            } else if (!remoteEmp) {
+            } else if (!remoteEmpErr && !remoteEmp) {
               setErrorMsg("Compte employé introuvable ou supprimé.");
               speakFrench("Compte employé supprimé.");
               setEnteredPin('');
@@ -177,7 +194,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
           console.warn('[PinLock] Erreur vérification statut Supabase:', err);
         }
 
-        const emp = employes.find((e) => e.id === selectedUser.id);
+        const emp = boutiqueEmployes.find((e) => e.id === selectedUser.id);
         const isBlocked = emp?.is_blocked || emp?.status === 'blocked' || (emp?.status as any) === 'bloqué' || emp?.is_active === false;
         const isDeleted = emp?.is_deleted || emp?.status === 'deleted';
         if (isBlocked || isDeleted) {
@@ -190,28 +207,36 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
       }
 
       try {
-        let isMatch = false;
+        const localEmp = boutiqueEmployes.find((e) => e.id === selectedUser.id);
+        const resolvedEmpRecord =
+          selectedUser.role !== 'patron'
+            ? {
+                id: selectedUser.id,
+                boutique_id: remoteEmpData?.boutique_id ?? localEmp?.boutique_id ?? activeBoutiqueId,
+                patron_id: remoteEmpData?.patron_id ?? localEmp?.patron_id ?? mainPatronId,
+                pin_code: remoteEmpData?.pin_code ?? localEmp?.pin_code ?? selectedUser.pin_code,
+                code_pin: remoteEmpData?.code_pin ?? localEmp?.code_pin ?? selectedUser.code_pin,
+                pin_hash: remoteEmpData?.pin_hash ?? localEmp?.pin_hash ?? selectedUser.pin_hash,
+                status: remoteEmpData?.status ?? localEmp?.status,
+                is_active: remoteEmpData?.is_active ?? localEmp?.is_active,
+                is_blocked: localEmp?.is_blocked,
+                is_deleted: localEmp?.is_deleted,
+              }
+            : null;
 
-        // 1. Vérification par comparaison directe de pin_code / code_pin
-        const rawCode = selectedUser.code_pin || selectedUser.pin_code;
-        if (rawCode && pinToVerify === rawCode) {
-          isMatch = true;
-        }
+        const verification = await verifyUserPinForBoutique({
+          pin: pinToVerify,
+          role: selectedUser.role,
+          userId: selectedUser.id,
+          activeBoutiqueId,
+          mainPatronId,
+          patronPinCode: selectedUser.role === 'patron' ? (selectedUser.pin_code || patron.pin_code) : undefined,
+          patronCodePin: selectedUser.role === 'patron' ? (selectedUser.code_pin || patron.code_pin || patron.pin_code) : undefined,
+          patronPinHash: selectedUser.role === 'patron' ? (selectedUser.pin_hash || patron.pin_hash) : undefined,
+          employeRecord: selectedUser.role !== 'patron' ? (localEmp || remoteEmpData ? resolvedEmpRecord : null) : null,
+        });
 
-        // 2. Vérification par hash bcrypt
-        if (!isMatch && selectedUser.pin_hash) {
-          isMatch = await verifyPin(pinToVerify, selectedUser.pin_hash);
-        }
-
-        // 3. Override de sécurité : le code PIN du patron déverrouille toujours
-        if (!isMatch) {
-          const patronRaw = patron.pin_code;
-          if (patronRaw && pinToVerify === patronRaw) {
-            isMatch = true;
-          } else if (patron.pin_hash) {
-            isMatch = await verifyPin(pinToVerify, patron.pin_hash);
-          }
-        }
+        const isMatch = verification.matched;
 
         if (isMatch) {
           resetFailedAttempts();
@@ -273,7 +298,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
         setIsVerifying(false);
       }
     },
-    [selectedUser, patron, onUnlock]
+    [selectedUser, patron, employes, boutiqueEmployes, activeBoutiqueId, mainPatronId, onUnlock]
   );
 
   // Écoute clavier physique sur desktop ou mobile
@@ -359,7 +384,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
       </div>
 
       {/* Message discret rouge en haut si l'employé sélectionné est bloqué */}
-      {selectedUser.role !== 'patron' && employes.some((e) => e.id === selectedUser.id && (e.is_blocked || e.status === 'blocked' || e.is_active === false || e.is_deleted || e.status === 'deleted')) && (
+      {selectedUser.role !== 'patron' && boutiqueEmployes.some((e) => e.id === selectedUser.id && (e.is_blocked || e.status === 'blocked' || (e.status as any) === 'bloqué' || e.is_active === false || e.is_deleted || e.status === 'deleted')) && (
         <div className="w-full max-w-md mx-auto mt-2 py-2 px-4 rounded-full bg-red-600 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg border border-red-400 animate-in fade-in">
           <AlertCircle className="w-4 h-4 flex-shrink-0" />
           <span>Vous êtes bloqué pour le moment</span>
@@ -470,7 +495,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
             className="text-xs font-bold text-blue-200 hover:text-white underline inline-flex items-center gap-1 cursor-pointer transition"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Changer d'utilisateur ({employes.length + 1} profil(s))</span>
+            <span>Changer d'utilisateur ({boutiqueEmployes.length + 1} profil(s))</span>
           </button>
 
           {/* Liste déroulante des utilisateurs disponibles */}
@@ -503,8 +528,8 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
               </button>
 
               {/* Options Employés */}
-              {employes.map((emp) => {
-                const isBlocked = emp.is_blocked || emp.status === 'blocked' || emp.is_active === false || emp.is_deleted || emp.status === 'deleted';
+              {boutiqueEmployes.map((emp) => {
+                const isBlocked = emp.is_blocked || emp.status === 'blocked' || (emp.status as any) === 'bloqué' || emp.is_active === false || emp.is_deleted || emp.status === 'deleted';
                 return (
                   <button
                     key={emp.id}

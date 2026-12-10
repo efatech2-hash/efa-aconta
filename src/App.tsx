@@ -1053,7 +1053,12 @@ export default function App() {
               setOwnerStores(stores);
               const currentDev = getDeviceStoreInfo();
               setDeviceStoreInfo(currentDev);
-              if (isProActive(currentPatron) && stores.length > 1 && !currentDev.storeId) {
+              if (
+                currentUserRef.current?.role === 'patron' &&
+                isProActive(currentPatron) &&
+                stores.length > 1 &&
+                !currentDev.storeId
+              ) {
                 setIsDeviceChangeMode(false);
                 setIsDeviceSelectModalOpen(true);
               }
@@ -1802,7 +1807,9 @@ export default function App() {
             currentUser={currentUser}
             isOnline={isOnline}
             onOpenLockScreen={() => setIsLockScreenOpen(true)}
-            onOpenSettings={() => setIsSettingsOpen(true)}
+            onOpenSettings={() => {
+              if (currentUser.role === 'patron') setIsSettingsOpen(true);
+            }}
             onLock={handleLockOrSwitchUser}
             onLogout={handleLogout}
             onNavigate={handleNavigate}
@@ -1810,10 +1817,14 @@ export default function App() {
             onRefreshData={handleFastRefresh}
             onOpenMonAbonnementModal={() => setIsMonAbonnementModalOpen(true)}
             deviceStoreName={deviceStoreInfo.storeName}
-            onTriggerChangeDeviceStore={() => {
-              setIsDeviceChangeMode(true);
-              setIsDeviceSelectModalOpen(true);
-            }}
+            onTriggerChangeDeviceStore={
+              currentUser.role === 'patron'
+                ? () => {
+                    setIsDeviceChangeMode(true);
+                    setIsDeviceSelectModalOpen(true);
+                  }
+                : undefined
+            }
           />
         )}
         <main className="max-w-4xl mx-auto p-4 sm:p-6">
@@ -1858,7 +1869,7 @@ export default function App() {
         <EFAVoiceAssistant isOnline={isOnline} products={products} plan={patron.subscription_status} isPro={isBoutiquePro(patron)} onOpenSubscriptionModal={handleOpenSubscriptionModal} onCommandParsed={(cmd) => setPendingVoiceAction(cmd)} />
         <ConfirmationModal isOpen={!!pendingVoiceAction} summary={pendingVoiceAction?.summary || ''} transcript={pendingVoiceAction?.raw_transcript || ''} onConfirm={handleConfirmVoiceAction} onCancel={handleCancelVoiceAction} />
         {currentUser && <AutoLogoutPromptModal isOpen={isAutoLogoutPromptOpen} currentUser={currentUser} onStay={() => setIsAutoLogoutPromptOpen(false)} onLock={handleLockOrSwitchUser} />}
-        {currentUser && (
+        {currentUser && currentUser.role === 'patron' && (
           <SettingsModal
             isOpen={isSettingsOpen}
             onClose={() => setIsSettingsOpen(false)}
@@ -1904,7 +1915,7 @@ export default function App() {
             patron={patron}
           />
         )}
-        {patron && (
+        {patron && currentUser?.role === 'patron' && (
           <DeviceStoreSelectModal
             isOpen={isDeviceSelectModalOpen}
             patron={patron}

@@ -111,7 +111,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   };
 
   const isPatron = currentUser.role === 'patron';
-  const isOwner = currentUser.role === 'patron' || patron.type === 'MAIN';
+  const isOwner = isPatron;
   const accord = getAccord(currentUser.genre);
   const isSubStore = patron.type === 'SUB' || Boolean(patron.parentId);
   const isPro = isProActive(patron);
@@ -381,7 +381,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
                 <span className="shrink-0">📱 Appareil :</span>
                 <span className="truncate underline font-black text-purple-900">{deviceStoreName}</span>
               </div>
-              {isOwner && onTriggerChangeDeviceStore && (
+              {isPatron && isOwner && onTriggerChangeDeviceStore && (
                 <button
                   type="button"
                   onClick={(e) => {

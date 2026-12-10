@@ -25,6 +25,94 @@ export async function verifyPin(pin: string, hash: string): Promise<boolean> {
   return bcrypt.compare(pin, hash);
 }
 
+export interface StrictPinVerificationInput {
+  pin: string;
+  role: 'patron' | 'vendeuse';
+  userId: string;
+  activeBoutiqueId: string;
+  mainPatronId: string;
+  patronPinCode?: string;
+  patronCodePin?: string;
+  patronPinHash?: string;
+  employeRecord?: {
+    id: string;
+    boutique_id?: string | null;
+    patron_id?: string | null;
+    pin_code?: string | null;
+    code_pin?: string | null;
+    pin_hash?: string | null;
+    status?: string | null;
+    is_active?: boolean | null;
+    is_blocked?: boolean | null;
+    is_deleted?: boolean | null;
+  } | null;
+}
+
+export async function verifyUserPinForBoutique(
+  input: StrictPinVerificationInput
+): Promise<{ matched: boolean; reason?: 'blocked_or_deleted' | 'wrong_boutique' | 'invalid_pin' }> {
+  const cleanPin = (input.pin || '').trim();
+  if (!/^\d{4}$/.test(cleanPin)) {
+    return { matched: false, reason: 'invalid_pin' };
+  }
+
+  if (input.role === 'patron') {
+    const rawPatronPin = (input.patronCodePin || input.patronPinCode || '').trim();
+    if (rawPatronPin && cleanPin === rawPatronPin) {
+      return { matched: true };
+    }
+    if (input.patronPinHash) {
+      const ok = await verifyPin(cleanPin, input.patronPinHash);
+      if (ok) return { matched: true };
+    }
+    return { matched: false, reason: 'invalid_pin' };
+  }
+
+  // RÈGLE STRICTE EMPLOYÉ : Un Employé = UN SEUL code PIN (le sien uniquement).
+  // Vérifié strictement avec employe_id + boutique_id + patron_id.
+  // Aucun override par le code PIN du Patron ni par celui d'un autre employé.
+  const emp = input.employeRecord;
+  if (!emp || emp.id !== input.userId) {
+    return { matched: false, reason: 'blocked_or_deleted' };
+  }
+
+  const isBlockedOrDeleted =
+    emp.is_blocked === true ||
+    emp.is_deleted === true ||
+    emp.is_active === false ||
+    emp.status === 'blocked' ||
+    emp.status === 'bloqué' ||
+    emp.status === 'deleted';
+  if (isBlockedOrDeleted) {
+    return { matched: false, reason: 'blocked_or_deleted' };
+  }
+
+  const belongsToBoutique = emp.boutique_id
+    ? emp.boutique_id === input.activeBoutiqueId
+    : emp.patron_id === input.mainPatronId || emp.patron_id === input.activeBoutiqueId;
+  const belongsToPatron =
+    !emp.patron_id ||
+    emp.patron_id === input.mainPatronId ||
+    emp.patron_id === input.activeBoutiqueId;
+
+  if (!belongsToBoutique || !belongsToPatron) {
+    return { matched: false, reason: 'wrong_boutique' };
+  }
+
+  const empRawCode = (emp.code_pin || emp.pin_code || '').trim();
+  const empPinHash = (emp.pin_hash || '').trim();
+
+  if (empRawCode && cleanPin === empRawCode) {
+    return { matched: true };
+  }
+  if (empPinHash) {
+    const ok = await verifyPin(cleanPin, empPinHash);
+    if (ok) return { matched: true };
+  }
+
+  return { matched: false, reason: 'invalid_pin' };
+}
+
 // 2. GESTION DU VERROUILLAGE ANTI-BRUTE FORCE LOCAL
 export function checkBruteForceStatus(): {
   isLocked: boolean;
