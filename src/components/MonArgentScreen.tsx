@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Wallet,
   Volume2,
@@ -14,6 +14,7 @@ import {
   RotateCcw,
   History,
   AlertTriangle,
+  Award,
 } from 'lucide-react';
 import type { Patron, Vente, Depense, Credit, Produit, CurrentUser, LogSuppression } from '../lib/types';
 import { db } from '../lib/db';
@@ -34,6 +35,17 @@ import {
   computeCreditSalePaidAmount,
 } from '../lib/supabaseHelper';
 import { getMainStoreId } from '../lib/mesBoutiques';
+import { computeTopSellingProducts, type TopSellingPeriod } from '../lib/topSelling';
+
+interface MonArgentCacheEntry {
+  ventes: Vente[] | null;
+  credits: Credit[] | null;
+  depenses: Depense[] | null;
+  solde: number | null;
+  fetchedAt: number;
+}
+
+const monArgentRemoteCache = new Map<string, MonArgentCacheEntry>();
 
 interface MonArgentScreenProps {
   patron: Patron;
@@ -72,16 +84,24 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   const [isDeleting, setIsDeleting] = useState(false);
   const [activeTransactionsTab, setActiveTransactionsTab] = useState<'actives' | 'supprimees'>('actives');
   const [logsList, setLogsList] = useState<LogSuppression[]>([]);
+  const [topSellingPeriod, setTopSellingPeriod] = useState<TopSellingPeriod>('today');
 
-  const accord = getAccord(currentUser.genre);
-
-  // Solde persistant en Supabase (boutiques.solde & patrons.solde)
-  const [remoteSolde, setRemoteSolde] = useState<number | null>(
-    typeof patron.solde === 'number' ? patron.solde : null
-  );
+  const accord = useMemo(() => getAccord(currentUser.genre), [currentUser.genre]);
+  const canViewBeneficesAndAmounts =
+    currentUser.role === 'patron' ||
+    Boolean((currentUser as any).acces_benefices || (currentUser as any).can_view_benefices);
 
   const activeBoutiqueId = getActiveBoutiqueId(patron);
   const mainStoreId = getMainStoreId(patron);
+  const cachedEntry = monArgentRemoteCache.get(activeBoutiqueId);
+
+  // Solde persistant en Supabase (boutiques.solde & patrons.solde)
+  const [remoteSolde, setRemoteSolde] = useState<number | null>(
+    cachedEntry?.solde !== undefined
+      ? cachedEntry.solde
+      : (typeof patron.solde === 'number' ? patron.solde : null)
+  );
+  const isFetchingRemoteRef = useRef(false);
 
   const fetchRemoteSolde = async () => {
     const targetStoreId = getActiveBoutiqueId(patron);
@@ -133,9 +153,9 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
     }
   };
 
-  const [remoteVentes, setRemoteVentes] = useState<Vente[] | null>(null);
-  const [remoteCredits, setRemoteCredits] = useState<Credit[] | null>(null);
-  const [remoteDepenses, setRemoteDepenses] = useState<Depense[] | null>(null);
+  const [remoteVentes, setRemoteVentes] = useState<Vente[] | null>(cachedEntry?.ventes ?? null);
+  const [remoteCredits, setRemoteCredits] = useState<Credit[] | null>(cachedEntry?.credits ?? null);
+  const [remoteDepenses, setRemoteDepenses] = useState<Depense[] | null>(cachedEntry?.depenses ?? null);
 
   // Filtre date du jour selon le fuseau horaire officiel de Lomé (UTC+0)
   function isDateToday(dateStr?: string): boolean {
@@ -163,24 +183,27 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
     }
   }
 
-  // Lecture directe depuis Supabase filtrée STRICTEMENT par boutique_id de la boutique active
-  const fetchRemoteData = async () => {
+  // Lecture directe depuis Supabase parallélisée et filtrée STRICTEMENT par boutique_id de la boutique active
+  const fetchRemoteData = useCallback(async () => {
     if (typeof navigator === 'undefined' || !navigator.onLine) return;
+    if (isFetchingRemoteRef.current) return;
+    isFetchingRemoteRef.current = true;
     try {
       const currentBtqId = getActiveBoutiqueId(patron);
       const resolvedMainId = (await resolveMainPatronId(patron)) || mainStoreId;
 
-      // 1. Lire les ventes depuis Supabase (table 'ventes' ET 'transactions') avec .eq('boutique_id', currentBtqId)
+      const [ventesRes, transRes, creditsRes, depensesRes] = await Promise.allSettled([
+        supabase.from('ventes').select('*').eq('boutique_id', currentBtqId).order('date', { ascending: false }),
+        supabase.from('transactions').select('*').eq('boutique_id', currentBtqId).order('date', { ascending: false }),
+        supabase.from('credits').select('*').eq('boutique_id', currentBtqId).order('dernier_paiement', { ascending: false }),
+        supabase.from('depenses').select('*').eq('boutique_id', currentBtqId).order('date', { ascending: false }),
+      ]);
+
       const fetchedVentesMap = new Map<string, Vente>();
       let ventesQueryOk = false;
 
-      try {
-        const { data: vData, error: vErr } = await supabase
-          .from('ventes')
-          .select('*')
-          .eq('boutique_id', currentBtqId)
-          .order('date', { ascending: false });
-
+      if (ventesRes.status === 'fulfilled') {
+        const { data: vData, error: vErr } = ventesRes.value;
         if (!vErr && Array.isArray(vData)) {
           ventesQueryOk = true;
           for (const v of vData) {
@@ -206,18 +229,10 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
             });
           }
         }
-      } catch (err) {
-        console.warn('[MonArgent] Erreur fetch table ventes:', err);
       }
 
-      // Compléter avec la table 'transactions'
-      try {
-        const { data: tData, error: tErr } = await supabase
-          .from('transactions')
-          .select('*')
-          .eq('boutique_id', currentBtqId)
-          .order('date', { ascending: false });
-
+      if (transRes.status === 'fulfilled') {
+        const { data: tData, error: tErr } = transRes.value;
         if (!tErr && Array.isArray(tData)) {
           ventesQueryOk = true;
           for (const t of tData) {
@@ -245,10 +260,9 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
             }
           }
         }
-      } catch (err) {
-        console.warn('[MonArgent] Erreur fetch table transactions:', err);
       }
 
+      let nextVentes: Vente[] | null = null;
       if (ventesQueryOk) {
         const localUnsyncedVentes = ventes.filter(
           (v) => v.synced === false && (v.boutique_id ? v.boutique_id === currentBtqId : v.patron_id === currentBtqId)
@@ -256,19 +270,15 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
         for (const lv of localUnsyncedVentes) {
           if (!fetchedVentesMap.has(lv.id)) fetchedVentesMap.set(lv.id, lv);
         }
-        setRemoteVentes(Array.from(fetchedVentesMap.values()));
+        nextVentes = Array.from(fetchedVentesMap.values());
+        setRemoteVentes(nextVentes);
       }
 
-      // 2. Lire les crédits depuis Supabase avec .eq('boutique_id', currentBtqId)
-      try {
-        const { data: cData, error: cErr } = await supabase
-          .from('credits')
-          .select('*')
-          .eq('boutique_id', currentBtqId)
-          .order('dernier_paiement', { ascending: false });
-
+      let nextCredits: Credit[] | null = null;
+      if (creditsRes.status === 'fulfilled') {
+        const { data: cData, error: cErr } = creditsRes.value;
         if (!cErr && Array.isArray(cData)) {
-          const mappedCredits: Credit[] = cData.map((c) => {
+          const mappedCredits: Credit[] = cData.map((c: any) => {
             const totalVal = Number(c.montant_total ?? c.montant_initial ?? c.reste_a_payer) || 0;
             const resteVal = Number(c.reste_a_payer) || 0;
             const payeVal = Number(c.montant_paye ?? Math.max(0, totalVal - resteVal)) || 0;
@@ -297,22 +307,16 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
               !remoteCredIds.has(c.id) &&
               (c.boutique_id ? c.boutique_id === currentBtqId : c.patron_id === currentBtqId)
           );
-          setRemoteCredits([...localUnsyncedCredits, ...mappedCredits]);
+          nextCredits = [...localUnsyncedCredits, ...mappedCredits];
+          setRemoteCredits(nextCredits);
         }
-      } catch (cErr) {
-        console.warn('[MonArgent] Erreur fetch credits:', cErr);
       }
 
-      // 3. Lire les dépenses depuis Supabase avec .eq('boutique_id', currentBtqId)
-      try {
-        const { data: dData, error: dErr } = await supabase
-          .from('depenses')
-          .select('*')
-          .eq('boutique_id', currentBtqId)
-          .order('date', { ascending: false });
-
+      let nextDepenses: Depense[] | null = null;
+      if (depensesRes.status === 'fulfilled') {
+        const { data: dData, error: dErr } = depensesRes.value;
         if (!dErr && Array.isArray(dData)) {
-          const mappedDepenses: Depense[] = dData.map((d) => ({
+          const mappedDepenses: Depense[] = dData.map((d: any) => ({
             id: d.id,
             patron_id: d.patron_id || resolvedMainId,
             boutique_id: d.boutique_id || currentBtqId,
@@ -330,56 +334,75 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
               !remoteDepIds.has(d.id) &&
               (d.boutique_id ? d.boutique_id === currentBtqId : d.patron_id === currentBtqId)
           );
-          setRemoteDepenses([...localUnsyncedDep, ...mappedDepenses]);
+          nextDepenses = [...localUnsyncedDep, ...mappedDepenses];
+          setRemoteDepenses(nextDepenses);
         }
-      } catch (dErr) {
-        console.warn('[MonArgent] Erreur fetch depenses:', dErr);
       }
+
+      const prevCache = monArgentRemoteCache.get(currentBtqId);
+      monArgentRemoteCache.set(currentBtqId, {
+        ventes: nextVentes ?? prevCache?.ventes ?? null,
+        credits: nextCredits ?? prevCache?.credits ?? null,
+        depenses: nextDepenses ?? prevCache?.depenses ?? null,
+        solde: prevCache?.solde ?? remoteSolde,
+        fetchedAt: Date.now(),
+      });
     } catch (err) {
       console.warn('[MonArgent] Erreur générale fetch remote:', err);
+    } finally {
+      isFetchingRemoteRef.current = false;
     }
-  };
+  }, [patron, mainStoreId, ventes, credits, depenses, remoteSolde]);
 
   useEffect(() => {
+    const existingCache = monArgentRemoteCache.get(activeBoutiqueId);
     const viewingOwnRow = activeBoutiqueId === patron.id;
-    setRemoteSolde(viewingOwnRow && typeof patron.solde === 'number' ? patron.solde : null);
-    setRemoteVentes(null);
-    setRemoteCredits(null);
-    setRemoteDepenses(null);
-    loadLogs();
-    fetchRemoteSolde();
-    fetchRemoteData();
-    onDataRefresh();
+    if (existingCache) {
+      setRemoteSolde(
+        existingCache.solde !== undefined
+          ? existingCache.solde
+          : (viewingOwnRow && typeof patron.solde === 'number' ? patron.solde : null)
+      );
+      if (existingCache.ventes !== null) setRemoteVentes(existingCache.ventes);
+      if (existingCache.credits !== null) setRemoteCredits(existingCache.credits);
+      if (existingCache.depenses !== null) setRemoteDepenses(existingCache.depenses);
+    } else {
+      setRemoteSolde(viewingOwnRow && typeof patron.solde === 'number' ? patron.solde : null);
+      setRemoteVentes(null);
+      setRemoteCredits(null);
+      setRemoteDepenses(null);
+    }
 
-    // Abonnement Supabase Realtime pour synchronisation multi-appareils
+    const isCacheFresh = Boolean(existingCache && Date.now() - existingCache.fetchedAt < 10000);
+    loadLogs();
+    if (!isCacheFresh) {
+      fetchRemoteSolde();
+      fetchRemoteData();
+    }
+
+    // Abonnement Supabase Realtime debounced (évite les rafales de requêtes)
+    let realtimeTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (realtimeTimer) clearTimeout(realtimeTimer);
+      realtimeTimer = setTimeout(() => {
+        fetchRemoteSolde();
+        fetchRemoteData();
+      }, 600);
+    };
+
     const channel = supabase
       .channel(`mon_argent_realtime_${activeBoutiqueId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventes' }, () => {
-        fetchRemoteSolde();
-        fetchRemoteData();
-        onDataRefresh();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, () => {
-        fetchRemoteSolde();
-        fetchRemoteData();
-        onDataRefresh();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'depenses' }, () => {
-        fetchRemoteSolde();
-        fetchRemoteData();
-        onDataRefresh();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'credits' }, () => {
-        fetchRemoteSolde();
-        fetchRemoteData();
-        onDataRefresh();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventes' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'depenses' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'credits' }, scheduleRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'boutiques' }, () => {
         fetchRemoteSolde();
       })
       .subscribe();
 
     return () => {
+      if (realtimeTimer) clearTimeout(realtimeTimer);
       supabase.removeChannel(channel);
     };
   }, [patron.id, activeBoutiqueId]);
@@ -391,14 +414,17 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   }, [patron.solde, patron.id, activeBoutiqueId]);
 
   // RÈGLE #2 : Source de vérité = Supabase scopé à boutique_id si données reçues, sinon cache local filtré par boutique_id
-  const localScopedVentes = ventes.filter((v) =>
-    v.boutique_id ? v.boutique_id === activeBoutiqueId : v.patron_id === activeBoutiqueId
+  const localScopedVentes = useMemo(
+    () => ventes.filter((v) => (v.boutique_id ? v.boutique_id === activeBoutiqueId : v.patron_id === activeBoutiqueId)),
+    [ventes, activeBoutiqueId]
   );
-  const localScopedCredits = credits.filter((c) =>
-    c.boutique_id ? c.boutique_id === activeBoutiqueId : c.patron_id === activeBoutiqueId
+  const localScopedCredits = useMemo(
+    () => credits.filter((c) => (c.boutique_id ? c.boutique_id === activeBoutiqueId : c.patron_id === activeBoutiqueId)),
+    [credits, activeBoutiqueId]
   );
-  const localScopedDepenses = depenses.filter((d) =>
-    d.boutique_id ? d.boutique_id === activeBoutiqueId : d.patron_id === activeBoutiqueId
+  const localScopedDepenses = useMemo(
+    () => depenses.filter((d) => (d.boutique_id ? d.boutique_id === activeBoutiqueId : d.patron_id === activeBoutiqueId)),
+    [depenses, activeBoutiqueId]
   );
 
   const effectiveVentes = remoteVentes !== null ? remoteVentes : localScopedVentes;
@@ -406,57 +432,90 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   const effectiveDepenses = remoteDepenses !== null ? remoteDepenses : localScopedDepenses;
 
   // Ventes actives (non supprimées)
-  const activeVentes = effectiveVentes.filter(
-    (v) => (v.status !== 'supprimée' && !(v as any).is_deleted)
+  const activeVentes = useMemo(
+    () => effectiveVentes.filter((v) => v.status !== 'supprimée' && !(v as any).is_deleted),
+    [effectiveVentes]
   );
 
   // Ventes actives du jour selon le fuseau horaire de Lomé
-  const activeVentesToday = activeVentes.filter((v) => isDateToday(v.date));
-
-  // Ventes supprimées
-  const deletedVentes = effectiveVentes.filter(
-    (v) => (v.status === 'supprimée' || (v as any).is_deleted)
+  const activeVentesToday = useMemo(
+    () => activeVentes.filter((v) => isDateToday(v.date)),
+    [activeVentes]
   );
 
-  // 1. Calculs financiers
+  // Ventes supprimées
+  const deletedVentes = useMemo(
+    () => effectiveVentes.filter((v) => v.status === 'supprimée' || (v as any).is_deleted),
+    [effectiveVentes]
+  );
+
+  // 1. Calculs financiers mémoïsés
   // TOTAL VENTES = somme ventes actives du jour (24h Lomé)
-  const totalVentes = activeVentesToday.reduce((sum, v) => sum + v.montant_total, 0);
-  const totalDepenses = effectiveDepenses.reduce((sum, d) => sum + d.montant, 0);
+  const totalVentes = useMemo(
+    () => activeVentesToday.reduce((sum, v) => sum + v.montant_total, 0),
+    [activeVentesToday]
+  );
+  const totalDepenses = useMemo(
+    () => effectiveDepenses.reduce((sum, d) => sum + d.montant, 0),
+    [effectiveDepenses]
+  );
 
   // Somme payée des ventes actives
-  const totalVentesPayees = activeVentes.reduce((sum, v) => {
-    const reste = v.est_credit ? (v.reste_a_payer || 0) : 0;
-    const paye = Math.max(0, v.montant_total - reste);
-    return sum + paye;
-  }, 0);
+  const totalVentesPayees = useMemo(
+    () =>
+      activeVentes.reduce((sum, v) => {
+        const reste = v.est_credit ? (v.reste_a_payer || 0) : 0;
+        const paye = Math.max(0, v.montant_total - reste);
+        return sum + paye;
+      }, 0),
+    [activeVentes]
+  );
 
   // Solde Net Disponible (depuis Supabase boutiques.solde / patrons.solde, sinon ventes payées - dépenses)
   const soldeCaisse = remoteSolde !== null ? remoteSolde : Math.max(0, totalVentesPayees - totalDepenses);
 
   // BÉNÉFICE ESTIMÉ = somme (marge produit x qty) pour ventes actives du jour
-  const totalBenefice = activeVentesToday.reduce((sum, v) => {
-    const prod = products.find((p) => p.id === v.produit_id);
-    const prixAchat = prod ? (Number(prod.prix_achat) || 0) : 0;
-    const prixVente = prod ? (Number(prod.prix_vente) || 0) : (v.montant_total / (v.qte || 1));
-    const marge = Math.max(0, prixVente - prixAchat);
-    return sum + (marge * (v.qte || 1));
-  }, 0);
+  const totalBenefice = useMemo(
+    () =>
+      activeVentesToday.reduce((sum, v) => {
+        const prod = products.find((p) => p.id === v.produit_id);
+        const prixAchat = prod ? (Number(prod.prix_achat) || 0) : 0;
+        const prixVente = prod ? (Number(prod.prix_vente) || 0) : (v.montant_total / (v.qte || 1));
+        const marge = Math.max(0, prixVente - prixAchat);
+        return sum + (marge * (v.qte || 1));
+      }, 0),
+    [activeVentesToday, products]
+  );
+
+  // Top 5 des articles les plus vendus sur la période sélectionnée
+  const topSellingProducts = useMemo(
+    () => computeTopSellingProducts(activeVentes, products, topSellingPeriod, 5),
+    [activeVentes, products, topSellingPeriod]
+  );
 
   // CE QU'ON TE DOIT = total des crédits avec reste_a_payer > 0 et statut non payé
-  const totalCreditsDus = effectiveCredits.reduce((sum, c) => {
-    if (c.status === 'payé' || (c as any).statut === 'payé') return sum;
-    return sum + (Number(c.reste_a_payer) || 0);
-  }, 0);
-  const creditsParClient = effectiveCredits.filter(
-    (c) => c.status !== 'payé' && (c as any).statut !== 'payé' && (Number(c.reste_a_payer) || 0) > 0
+  const totalCreditsDus = useMemo(
+    () =>
+      effectiveCredits.reduce((sum, c) => {
+        if (c.status === 'payé' || (c as any).statut === 'payé') return sum;
+        return sum + (Number(c.reste_a_payer) || 0);
+      }, 0),
+    [effectiveCredits]
+  );
+  const creditsParClient = useMemo(
+    () =>
+      effectiveCredits.filter(
+        (c) => c.status !== 'payé' && (c as any).statut !== 'payé' && (Number(c.reste_a_payer) || 0) > 0
+      ),
+    [effectiveCredits]
   );
 
   // Synthèse vocale par EFA
   const handleListenReport = () => {
-    const text = `Aujourd'hui, ${totalVentes.toLocaleString('fr-FR')} francs vendus, ${Math.max(
-      0,
-      totalBenefice
-    ).toLocaleString('fr-FR')} francs de bénéfice. On te doit ${totalCreditsDus.toLocaleString(
+    const benefText = canViewBeneficesAndAmounts
+      ? `, ${Math.max(0, totalBenefice).toLocaleString('fr-FR')} francs de bénéfice`
+      : '';
+    const text = `Aujourd'hui, ${totalVentes.toLocaleString('fr-FR')} francs vendus${benefText}. On te doit ${totalCreditsDus.toLocaleString(
       'fr-FR'
     )} francs. Tu as dépensé ${totalDepenses.toLocaleString('fr-FR')} francs. Il te reste ${soldeCaisse.toLocaleString(
       'fr-FR'
@@ -621,6 +680,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
       setTypeDepense('');
       setMontantDepense('');
       setDescriptionDepense('');
+      monArgentRemoteCache.delete(currentBtqId);
       await fetchRemoteData();
       onDataRefresh();
     } catch (err) {
@@ -797,6 +857,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
       );
       setSelectedCredit(null);
       setRemboursementMontant('');
+      monArgentRemoteCache.delete(currentBtqId);
       await fetchRemoteData();
       onDataRefresh();
     } catch (err) {
@@ -1045,7 +1106,11 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
       setFeedback('Vente annulée avec succès et stock réintégré !');
 
       setSelectedVenteToDelete(null);
-      await loadLogs();
+      monArgentRemoteCache.delete(currentBtqId);
+      setRemoteVentes((prev) =>
+        prev ? prev.map((v) => (v.id === vente.id ? { ...v, status: 'supprimée', is_deleted: true } : v)) : prev
+      );
+      await Promise.all([loadLogs(), fetchRemoteData()]);
       onDataRefresh();
     } catch (err) {
       console.error('Erreur suppression vente:', err);
@@ -1120,13 +1185,17 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
               {totalVentes.toLocaleString('fr-FR')} F
             </span>
           </div>
-          <div>•</div>
-          <div>
-            Bénéfice estimé :{' '}
-            <span className="text-yellow-200 font-black">
-              +{totalBenefice.toLocaleString('fr-FR')} F
-            </span>
-          </div>
+          {canViewBeneficesAndAmounts && (
+            <>
+              <div>•</div>
+              <div>
+                Bénéfice estimé :{' '}
+                <span className="text-yellow-200 font-black">
+                  +{totalBenefice.toLocaleString('fr-FR')} F
+                </span>
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -1438,6 +1507,92 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
                 <span className="text-lg font-black text-[#D63031]">
                   -{d.montant.toLocaleString('fr-FR')} F
                 </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* SECTION E : ARTICLES LES PLUS VENDUS */}
+      <div className="bg-white rounded-3xl p-6 border-2 border-[#6C5CE7] shadow-lg">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-12 h-12 rounded-2xl bg-purple-100 text-[#6C5CE7] flex items-center justify-center shrink-0">
+              <Award className="w-7 h-7" />
+            </div>
+            <div>
+              <h3 className="text-xl font-black text-gray-900">
+                Articles les plus vendus
+              </h3>
+              <p className="text-xs font-bold text-gray-500">
+                Top 5 des ventes actives sur la période
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-2xl border border-gray-200 self-start sm:self-auto">
+            {(
+              [
+                { id: 'today', label: "Aujourd'hui" },
+                { id: 'week', label: 'Cette semaine' },
+                { id: 'month', label: 'Ce mois' },
+              ] as const
+            ).map((btn) => (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => setTopSellingPeriod(btn.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer ${
+                  topSellingPeriod === btn.id
+                    ? 'bg-white text-[#6C5CE7] shadow-sm'
+                    : 'text-gray-500 hover:text-gray-900'
+                }`}
+              >
+                {btn.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {topSellingProducts.length === 0 ? (
+          <p className="text-center py-6 font-bold text-gray-400 italic">
+            Aucune vente pour le moment
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {topSellingProducts.map((item, idx) => (
+              <div
+                key={item.key}
+                className="p-3.5 rounded-2xl bg-gray-50 border border-gray-200 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <span className="w-7 h-7 rounded-xl bg-purple-100 text-[#6C5CE7] font-black text-xs flex items-center justify-center shrink-0">
+                    #{idx + 1}
+                  </span>
+                  <img
+                    src={item.photo_url}
+                    alt={item.produit_nom}
+                    loading="lazy"
+                    decoding="async"
+                    className="w-12 h-12 rounded-xl object-cover border border-gray-200 bg-white shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <h5 className="font-black text-base text-gray-900 truncate">
+                      {item.produit_nom}
+                    </h5>
+                    <p className="text-xs font-bold text-gray-500">
+                      {item.totalQte} vendu{item.totalQte > 1 ? 's' : ''}
+                    </p>
+                  </div>
+                </div>
+
+                {canViewBeneficesAndAmounts && (
+                  <div className="text-right shrink-0">
+                    <span className="block font-black text-lg text-[#00B894]">
+                      {item.totalMontant.toLocaleString('fr-FR')} F
+                    </span>
+                  </div>
+                )}
               </div>
             ))}
           </div>

@@ -13,6 +13,7 @@ import {
 } from '../lib/camera';
 import { PLAY_STORE_URL, usePWAInstall } from '../lib/usePWAInstall';
 import { PWAInstallButton, PWAInstallGuideModal } from './PWAInstallButton';
+import { LegalModal, type LegalModalType } from './LegalModals';
 
 interface WelcomeAuthScreenProps {
   onSuccess: (patron: Patron) => void;
@@ -44,6 +45,8 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
   // État UI
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [acceptedLegal, setAcceptedLegal] = useState(false);
+  const [openLegalModal, setOpenLegalModal] = useState<LegalModalType>(null);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showInstallGuideModal, setShowInstallGuideModal] = useState(false);
 
@@ -160,6 +163,10 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
     }
     if (createPin !== createConfirmPin) {
       setErrorMsg('Les deux codes PIN ne correspondent pas.');
+      return;
+    }
+    if (!acceptedLegal) {
+      setErrorMsg("Veuillez accepter les Conditions d'utilisation et la Politique de confidentialité.");
       return;
     }
 
@@ -637,11 +644,47 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
                 </div>
               </div>
 
-              <div className="pt-1">
+              <div className="pt-1 space-y-3">
+                <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-gray-50 border-2 border-gray-200 text-xs sm:text-sm font-bold text-gray-700">
+                  <input
+                    id="accept-legal-checkbox"
+                    type="checkbox"
+                    checked={acceptedLegal}
+                    onChange={(e) => setAcceptedLegal(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded accent-[#6C5CE7] cursor-pointer shrink-0"
+                  />
+                  <div className="leading-snug">
+                    <label htmlFor="accept-legal-checkbox" className="cursor-pointer">
+                      J&apos;accepte les{' '}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setOpenLegalModal('conditions')}
+                      className="text-blue-600 underline hover:text-blue-800 font-black cursor-pointer"
+                    >
+                      Conditions d&apos;utilisation
+                    </button>
+                    <label htmlFor="accept-legal-checkbox" className="cursor-pointer">
+                      {' '}et la{' '}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setOpenLegalModal('confidentialite')}
+                      className="text-blue-600 underline hover:text-blue-800 font-black cursor-pointer"
+                    >
+                      Politique de confidentialité
+                    </button>
+                  </div>
+                </div>
+
                 <button
                   type="submit"
-                  disabled={isLoading}
-                  className="w-full min-h-[52px] py-3.5 px-6 rounded-2xl bg-[#6C5CE7] hover:bg-[#5b4bc4] active:scale-[0.98] text-white font-black text-base sm:text-lg shadow-lg shadow-[#6C5CE7]/30 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 touch-manipulation"
+                  disabled={!acceptedLegal || isLoading}
+                  className={`w-full min-h-[52px] py-3.5 px-6 rounded-2xl font-black text-base sm:text-lg transition flex items-center justify-center gap-2 touch-manipulation ${
+                    !acceptedLegal
+                      ? 'bg-gray-300 text-gray-500 shadow-none cursor-not-allowed opacity-80'
+                      : 'bg-[#6C5CE7] hover:bg-[#5b4bc4] active:scale-[0.98] text-white shadow-lg shadow-[#6C5CE7]/30 cursor-pointer disabled:opacity-50'
+                  }`}
                 >
                   <Check className="w-6 h-6 stroke-[3] shrink-0" />
                   <span>{isLoading ? 'Création...' : 'VALIDER ET ENTRER 🔥'}</span>
@@ -746,6 +789,8 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
         isIOS={isIOS}
         isInstalled={isInstalled}
       />
+
+      <LegalModal type={openLegalModal} onClose={() => setOpenLegalModal(null)} />
     </div>
   );
 };

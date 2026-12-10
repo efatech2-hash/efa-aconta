@@ -307,6 +307,14 @@ export default function App() {
   }, []);
 
   const isLoadingDatabaseRef = useRef(false);
+  const currentUserRef = useRef<CurrentUser | null>(null);
+  const lastRemoteSyncRef = useRef<{ boutiqueId: string; timestamp: number }>({
+    boutiqueId: '',
+    timestamp: 0,
+  });
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
   const [toastNotification, setToastNotification] = useState<{ message: string; type: 'success' | 'warning' | 'info'; } | null>(null);
   const [bottomToast, setBottomToast] = useState<string | null>(null);
 
@@ -348,7 +356,7 @@ export default function App() {
     return () => window.removeEventListener('efa_toast_notif', handleToastEvent);
   }, [showToastBottom]);
 
-  const loadDatabase = useCallback(async () => {
+  const loadDatabase = useCallback(async (opts?: { force?: boolean }) => {
     if (isLoadingDatabaseRef.current) return;
     isLoadingDatabaseRef.current = true;
     try {
@@ -371,8 +379,13 @@ export default function App() {
       let currentPatron: Patron | null =
         patronsList.find((p) => p.id === currentBoutiqueId) || null;
 
-      // 3. Synchronisation distante si en ligne
-      if (typeof navigator !== 'undefined' && navigator.onLine) {
+      // 3. Synchronisation distante si en ligne (avec cache court 12s hors force pour navigation instantanée)
+      const shouldSyncRemote =
+        opts?.force === true ||
+        lastRemoteSyncRef.current.boutiqueId !== currentBoutiqueId ||
+        Date.now() - lastRemoteSyncRef.current.timestamp > 12000;
+
+      if (shouldSyncRemote && typeof navigator !== 'undefined' && navigator.onLine) {
         try {
           // RÈGLE : Ne vérifie JAMAIS subscription_status dans patrons, elle est toujours à trial.
           // Le vrai PRO est dans boutiques : plan (pro, pro_annuel, populaire) + status = active + subscription_end_date.
@@ -751,11 +764,10 @@ export default function App() {
         if (typeof window !== 'undefined') localStorage.setItem('entreprise_id', currentPatron.id);
         syncEmployeesSubscription(currentPatron.id, currentPatron.subscription_status || 'trial').catch(() => {});
 
-        // 4. Synchronisation 100% Supabase au démarrage / login / vidage cache
-        if (typeof navigator !== 'undefined' && navigator.onLine) {
+        // 4. Synchronisation 100% Supabase au démarrage / login / vidage cache (requêtes parallélisées)
+        if (shouldSyncRemote && typeof navigator !== 'undefined' && navigator.onLine) {
           try {
             // A. Si sous-boutique ou boutique 2/3 du même patron_id, hérite du forfait PRO et expiration du parent
-            // RÈGLE PARRAINAGE : Une boutique parrainée est TOUJOURS une boutique principale indépendante, jamais une sous-boutique
             const isReferredShop = Boolean(
               currentPatron.referred_by ||
               (currentPatron as any).referred_by_code
@@ -793,7 +805,6 @@ export default function App() {
                 await db.patrons.put(currentPatron);
               }
             } else if (!isReferredShop && currentPatron.telephone) {
-              // Vérifie par téléphone/WhatsApp si boutique 2 ou 3 créée sous le même patron (hors compte parrainé)
               const { data: siblings } = await supabase
                 .from('boutiques')
                 .select('*')
@@ -829,100 +840,97 @@ export default function App() {
             }
 
             const resolvedMainPatronId = getMainStoreId(currentPatron);
-
-            // Détermine le filtre Supabase par boutique active pour produits & employés
             const btqFilter = currentBoutiqueId && currentBoutiqueId !== currentPatron.id
               ? `boutique_id.eq.${currentBoutiqueId}`
               : `boutique_id.eq.${currentPatron.id},and(boutique_id.is.null,patron_id.eq.${currentPatron.id})`;
 
-            // B. Rechargement des produits depuis Supabase (sans jamais effacer le cache local si Supabase est vide)
-            const { data: remoteProds, error: prodErr } = await supabase
-              .from('produits')
-              .select('*')
-              .or(btqFilter)
-              .order('created_at', { ascending: false });
+            // Exécution parallèle de toutes les requêtes entités Supabase pour accélérer le chargement
+            const [
+              prodsResult,
+              empsResult,
+              ventesResult,
+              transResult,
+              depResult,
+              credResult,
+              storesResult,
+            ] = await Promise.allSettled([
+              supabase.from('produits').select('*').or(btqFilter).order('created_at', { ascending: false }),
+              supabase.from('employes').select('*').or(btqFilter).order('created_at', { ascending: false }),
+              supabase.from('ventes').select('*').eq('boutique_id', currentBoutiqueId),
+              supabase.from('transactions').select('*').eq('boutique_id', currentBoutiqueId),
+              supabase.from('depenses').select('*').eq('boutique_id', currentBoutiqueId),
+              supabase.from('credits').select('*').eq('boutique_id', currentBoutiqueId),
+              getOwnerStores(resolvedMainPatronId),
+            ]);
 
-            if (!prodErr && remoteProds && remoteProds.length > 0) {
-              const activeRemoteProds = remoteProds.filter(
-                (p: any) => p.status !== 'deleted' && p.is_deleted !== true
-              );
-              if (activeRemoteProds.length > 0) {
-                await db.produits.bulkPut(
-                  activeRemoteProds.map((p: any) => ({
-                    id: p.id,
-                    boutique_id: p.boutique_id || currentBoutiqueId,
-                    patron_id: p.patron_id || resolvedMainPatronId,
-                    nom: p.nom,
-                    prix_achat: Number(p.prix_achat) || 0,
-                    prix_vente: Number(p.prix_vente) || 0,
-                    stock_qte: Number(p.stock_qte) || 0,
-                    seuil_alerte: Number(p.seuil_alerte) ?? 5,
-                    categorie: p.categorie || 'Général',
-                    photo_url: p.photo_url || '',
-                    status: p.status || 'active',
-                    is_deleted: Boolean(p.is_deleted),
-                    synced: true,
-                    created_at: p.created_at || new Date().toISOString(),
+            if (prodsResult.status === 'fulfilled') {
+              const { data: remoteProds, error: prodErr } = prodsResult.value;
+              if (!prodErr && remoteProds && remoteProds.length > 0) {
+                const activeRemoteProds = remoteProds.filter(
+                  (p: any) => p.status !== 'deleted' && p.is_deleted !== true
+                );
+                if (activeRemoteProds.length > 0) {
+                  await db.produits.bulkPut(
+                    activeRemoteProds.map((p: any) => ({
+                      id: p.id,
+                      boutique_id: p.boutique_id || currentBoutiqueId,
+                      patron_id: p.patron_id || resolvedMainPatronId,
+                      nom: p.nom,
+                      prix_achat: Number(p.prix_achat) || 0,
+                      prix_vente: Number(p.prix_vente) || 0,
+                      stock_qte: Number(p.stock_qte) || 0,
+                      seuil_alerte: Number(p.seuil_alerte) ?? 5,
+                      categorie: p.categorie || 'Général',
+                      photo_url: p.photo_url || '',
+                      status: p.status || 'active',
+                      is_deleted: Boolean(p.is_deleted),
+                      synced: true,
+                      created_at: p.created_at || new Date().toISOString(),
+                    }))
+                  );
+                }
+              }
+            }
+
+            if (empsResult.status === 'fulfilled') {
+              const { data: remoteEmps, error: empErr } = empsResult.value;
+              if (!empErr && remoteEmps && remoteEmps.length > 0) {
+                await db.employes.bulkPut(
+                  remoteEmps.map((e: any) => ({
+                    id: e.id,
+                    boutique_id: e.boutique_id || currentBoutiqueId,
+                    patron_id: e.patron_id || resolvedMainPatronId,
+                    nom: e.nom,
+                    role: (e.role as any) || 'vendeuse',
+                    telephone: e.telephone || '',
+                    phone_country: e.phone_country || '+228',
+                    phone_number: e.phone_number || '',
+                    phone_full: e.phone_full || e.telephone || '',
+                    pin_hash: e.pin_hash || '',
+                    pin_code: e.code_pin || e.pin_code || '',
+                    code_pin: e.code_pin || e.pin_code || '',
+                    status: e.status || 'active',
+                    is_active: e.is_active !== false,
+                    genre: e.genre || 'femme',
+                    photo_url: e.photo_url,
+                    subscription_status: currentPatron.subscription_status || 'trial',
+                    created_at: e.created_at || new Date().toISOString(),
                   }))
                 );
               }
             }
 
-            // C. Rechargement des employés depuis Supabase (sans jamais effacer le cache local si Supabase est vide)
-            const { data: remoteEmps, error: empErr } = await supabase
-              .from('employes')
-              .select('*')
-              .or(btqFilter)
-              .order('created_at', { ascending: false });
-            if (!empErr && remoteEmps && remoteEmps.length > 0) {
-              await db.employes.bulkPut(
-                remoteEmps.map((e) => ({
-                  id: e.id,
-                  boutique_id: e.boutique_id || currentBoutiqueId,
-                  patron_id: e.patron_id || resolvedMainPatronId,
-                  nom: e.nom,
-                  role: (e.role as any) || 'vendeuse',
-                  telephone: e.telephone || '',
-                  phone_country: e.phone_country || '+228',
-                  phone_number: e.phone_number || '',
-                  phone_full: e.phone_full || e.telephone || '',
-                  pin_hash: e.pin_hash || '',
-                  pin_code: e.code_pin || e.pin_code || '',
-                  code_pin: e.code_pin || e.pin_code || '',
-                  status: e.status || 'active',
-                  is_active: e.is_active !== false,
-                  genre: e.genre || 'femme',
-                  photo_url: e.photo_url,
-                  subscription_status: currentPatron.subscription_status || 'trial',
-                  created_at: e.created_at || new Date().toISOString(),
-                }))
-              );
-            }
-
-            // D. Rechargement des ventes depuis Supabase (table 'ventes' ET 'transactions')
-            // RÈGLE 3 : Toujours filtrer avec .eq('boutique_id', currentBoutiqueId)
             const fetchedVentesMap = new Map<string, any>();
-
-            try {
-              const { data: remoteVentes } = await supabase
-                .from('ventes')
-                .select('*')
-                .eq('boutique_id', currentBoutiqueId);
+            if (ventesResult.status === 'fulfilled') {
+              const { data: remoteVentes } = ventesResult.value;
               if (remoteVentes && remoteVentes.length > 0) {
                 for (const v of remoteVentes) {
                   fetchedVentesMap.set(v.id, v);
                 }
               }
-            } catch (err) {
-              console.warn('[App] Erreur select ventes Supabase:', err);
             }
-
-            // Vérifier également la table 'transactions' car les ventes y sont envoyées
-            try {
-              const { data: remoteTrans } = await supabase
-                .from('transactions')
-                .select('*')
-                .eq('boutique_id', currentBoutiqueId);
+            if (transResult.status === 'fulfilled') {
+              const { data: remoteTrans } = transResult.value;
               if (remoteTrans && remoteTrans.length > 0) {
                 for (const t of remoteTrans) {
                   if (!fetchedVentesMap.has(t.id)) {
@@ -930,13 +938,9 @@ export default function App() {
                   }
                 }
               }
-            } catch (err) {
-              console.warn('[App] Erreur select transactions Supabase:', err);
             }
 
-            // RÈGLE CRUCIALE 2 : NE JAMAIS ÉCRASER LE CACHE LOCAL PAR SUPABASE VIDE
             if (fetchedVentesMap.size > 0) {
-              // Récupérer les ventes hors-ligne créées localement pas encore synchronisées pour cette boutique
               const localUnsynced = await db.ventes
                 .filter(
                   (v) =>
@@ -973,100 +977,101 @@ export default function App() {
               }
             }
 
-            // E. Rechargement des dépenses depuis Supabase avec .eq('boutique_id', currentBoutiqueId)
-            const { data: remoteDep, error: depErr } = await supabase
-              .from('depenses')
-              .select('*')
-              .eq('boutique_id', currentBoutiqueId);
-            if (!depErr && remoteDep && remoteDep.length > 0) {
-              const localUnsyncedDep = await db.depenses
-                .filter(
-                  (d) =>
-                    d.synced === false &&
-                    (d.boutique_id ? d.boutique_id === currentBoutiqueId : d.patron_id === currentBoutiqueId)
-                )
-                .toArray();
+            if (depResult.status === 'fulfilled') {
+              const { data: remoteDep, error: depErr } = depResult.value;
+              if (!depErr && remoteDep && remoteDep.length > 0) {
+                const localUnsyncedDep = await db.depenses
+                  .filter(
+                    (d) =>
+                      d.synced === false &&
+                      (d.boutique_id ? d.boutique_id === currentBoutiqueId : d.patron_id === currentBoutiqueId)
+                  )
+                  .toArray();
 
-              await db.depenses.bulkPut(
-                remoteDep.map((d) => ({
-                  id: d.id,
-                  patron_id: d.patron_id || resolvedMainPatronId,
-                  boutique_id: d.boutique_id || currentBoutiqueId,
-                  type: d.type || 'autre',
-                  montant: Number(d.montant) || 0,
-                  description: d.description || '',
-                  cree_par: d.cree_par || currentPatron.nom,
-                  date: d.date || new Date().toISOString(),
-                  synced: true,
-                }))
-              );
-              if (localUnsyncedDep.length > 0) {
-                await db.depenses.bulkPut(localUnsyncedDep);
-              }
-            }
-
-            // F. Rechargement des crédits depuis Supabase avec .eq('boutique_id', currentBoutiqueId)
-            const { data: remoteCred, error: credErr } = await supabase
-              .from('credits')
-              .select('*')
-              .eq('boutique_id', currentBoutiqueId);
-            if (!credErr && remoteCred && remoteCred.length > 0) {
-              const localUnsyncedCred = await db.credits
-                .filter(
-                  (c) =>
-                    c.synced === false &&
-                    (c.boutique_id ? c.boutique_id === currentBoutiqueId : c.patron_id === currentBoutiqueId)
-                )
-                .toArray();
-
-              await db.credits.bulkPut(
-                remoteCred.map((c) => {
-                  const totalVal = Number(c.montant_total ?? c.montant_initial ?? c.reste_a_payer) || 0;
-                  const resteVal = Number(c.reste_a_payer) || 0;
-                  const payeVal = Number(c.montant_paye ?? Math.max(0, totalVal - resteVal)) || 0;
-                  const computedStatus = c.status || c.statut || (resteVal <= 0 ? 'payé' : 'en_cours');
-                  return {
-                    id: c.id,
-                    sale_id: c.sale_id || '',
-                    patron_id: c.patron_id || resolvedMainPatronId,
-                    boutique_id: c.boutique_id || currentBoutiqueId,
-                    client_nom: c.client_nom || '',
-                    montant_initial: totalVal,
-                    montant_total: totalVal,
-                    montant_paye: payeVal,
-                    reste_a_payer: resteVal,
-                    telephone: c.telephone || '',
-                    dernier_paiement: c.dernier_paiement || new Date().toISOString(),
-                    status: computedStatus,
-                    statut: computedStatus,
+                await db.depenses.bulkPut(
+                  remoteDep.map((d: any) => ({
+                    id: d.id,
+                    patron_id: d.patron_id || resolvedMainPatronId,
+                    boutique_id: d.boutique_id || currentBoutiqueId,
+                    type: d.type || 'autre',
+                    montant: Number(d.montant) || 0,
+                    description: d.description || '',
+                    cree_par: d.cree_par || currentPatron.nom,
+                    date: d.date || new Date().toISOString(),
                     synced: true,
-                  };
-                })
-              );
-              if (localUnsyncedCred.length > 0) {
-                await db.credits.bulkPut(localUnsyncedCred);
+                  }))
+                );
+                if (localUnsyncedDep.length > 0) {
+                  await db.depenses.bulkPut(localUnsyncedDep);
+                }
               }
             }
+
+            if (credResult.status === 'fulfilled') {
+              const { data: remoteCred, error: credErr } = credResult.value;
+              if (!credErr && remoteCred && remoteCred.length > 0) {
+                const localUnsyncedCred = await db.credits
+                  .filter(
+                    (c) =>
+                      c.synced === false &&
+                      (c.boutique_id ? c.boutique_id === currentBoutiqueId : c.patron_id === currentBoutiqueId)
+                  )
+                  .toArray();
+
+                await db.credits.bulkPut(
+                  remoteCred.map((c: any) => {
+                    const totalVal = Number(c.montant_total ?? c.montant_initial ?? c.reste_a_payer) || 0;
+                    const resteVal = Number(c.reste_a_payer) || 0;
+                    const payeVal = Number(c.montant_paye ?? Math.max(0, totalVal - resteVal)) || 0;
+                    const computedStatus = c.status || c.statut || (resteVal <= 0 ? 'payé' : 'en_cours');
+                    return {
+                      id: c.id,
+                      sale_id: c.sale_id || '',
+                      patron_id: c.patron_id || resolvedMainPatronId,
+                      boutique_id: c.boutique_id || currentBoutiqueId,
+                      client_nom: c.client_nom || '',
+                      montant_initial: totalVal,
+                      montant_total: totalVal,
+                      montant_paye: payeVal,
+                      reste_a_payer: resteVal,
+                      telephone: c.telephone || '',
+                      dernier_paiement: c.dernier_paiement || new Date().toISOString(),
+                      status: computedStatus,
+                      statut: computedStatus,
+                      synced: true,
+                    };
+                  })
+                );
+                if (localUnsyncedCred.length > 0) {
+                  await db.credits.bulkPut(localUnsyncedCred);
+                }
+              }
+            }
+
+            if (storesResult.status === 'fulfilled') {
+              const stores = storesResult.value;
+              setOwnerStores(stores);
+              const currentDev = getDeviceStoreInfo();
+              setDeviceStoreInfo(currentDev);
+              if (isProActive(currentPatron) && stores.length > 1 && !currentDev.storeId) {
+                setIsDeviceChangeMode(false);
+                setIsDeviceSelectModalOpen(true);
+              }
+            }
+
+            lastRemoteSyncRef.current = {
+              boutiqueId: currentBoutiqueId,
+              timestamp: Date.now(),
+            };
           } catch (syncErr) {
             console.warn('[App] Erreur sync entités Supabase:', syncErr);
           }
-        }
-
-        // Boutiques du propriétaire & vérification verrouillage appareil
-        try {
-          const mainId = getMainStoreId(currentPatron);
-          const stores = await getOwnerStores(mainId);
-          setOwnerStores(stores);
-          const currentDev = getDeviceStoreInfo();
-          setDeviceStoreInfo(currentDev);
-
-          // Si Pro et plusieurs boutiques et appareil pas encore assigné
-          if (isProActive(currentPatron) && stores.length > 1 && !currentDev.storeId) {
-            setIsDeviceChangeMode(false);
-            setIsDeviceSelectModalOpen(true);
-          }
-        } catch (stErr) {
-          console.warn('[App] Erreur getOwnerStores:', stErr);
+        } else {
+          // Mode offline ou cache court actif : rafraîchir infos boutique locale
+          try {
+            const currentDev = getDeviceStoreInfo();
+            setDeviceStoreInfo(currentDev);
+          } catch {}
         }
 
         // Filtrage STRICT par boutique courante (currentBoutiqueId) pour éviter tout mélange entre boutiques
@@ -1093,7 +1098,8 @@ export default function App() {
         setParrainages(parrList);
 
         const savedUserId = localStorage.getItem('efa_active_user_id');
-        if (!currentUser) {
+        const activeUserSnap = currentUserRef.current;
+        if (!activeUserSnap) {
           if (savedUserId && savedUserId !== currentPatron.id) {
             const foundEmp = empList.find((e) => e.id === savedUserId);
             const isEmpBlocked =
@@ -1130,29 +1136,28 @@ export default function App() {
               photo_url: currentPatron.photo_url,
             });
           }
-        } else if (currentUser.role === 'patron') {
-          // Garder nom, photo et genre patron à jour après rechargement Supabase
+        } else if (activeUserSnap.role === 'patron') {
           const patronGenre = currentPatron.genre || 'femme';
           if (
-            currentUser.nom !== currentPatron.nom ||
-            currentUser.photo_url !== currentPatron.photo_url ||
-            currentUser.genre !== patronGenre
+            activeUserSnap.nom !== currentPatron.nom ||
+            activeUserSnap.photo_url !== currentPatron.photo_url ||
+            activeUserSnap.genre !== patronGenre
           ) {
             setCurrentUser({
-              ...currentUser,
+              ...activeUserSnap,
               nom: currentPatron.nom,
               photo_url: currentPatron.photo_url,
               genre: patronGenre,
             });
           }
         } else {
-          const refreshedEmp = empList.find((e) => e.id === currentUser.id);
+          const refreshedEmp = empList.find((e) => e.id === activeUserSnap.id);
           if (
             refreshedEmp &&
-            (currentUser.nom !== refreshedEmp.nom || currentUser.photo_url !== refreshedEmp.photo_url)
+            (activeUserSnap.nom !== refreshedEmp.nom || activeUserSnap.photo_url !== refreshedEmp.photo_url)
           ) {
             setCurrentUser({
-              ...currentUser,
+              ...activeUserSnap,
               nom: refreshedEmp.nom,
               photo_url: refreshedEmp.photo_url,
             });
@@ -1168,12 +1173,12 @@ export default function App() {
       isLoadingDatabaseRef.current = false;
       setIsInitializing(false);
     }
-  }, [currentUser]);
+  }, []);
 
   const handleFastRefresh = useCallback(async () => {
     const t0 = performance.now();
     try {
-      await loadDatabase();
+      await loadDatabase({ force: true });
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         processSyncQueue().catch(() => {});
         const durationSec = Math.max(0.1, (performance.now() - t0) / 1000).toFixed(1);
@@ -1182,41 +1187,34 @@ export default function App() {
     } catch { showToast('Pas de connexion - Données locales conservées', 'warning'); }
   }, [loadDatabase, showToast]);
 
-  useEffect(() => { loadDatabase(); }, [loadDatabase]);
+  useEffect(() => { loadDatabase({ force: true }); }, [loadDatabase]);
 
-  // Synchronisation automatique en temps réel multi-appareils (Supabase Realtime)
+  // Synchronisation automatique en temps réel multi-appareils (Supabase Realtime debounced)
   useEffect(() => {
     if (!patron?.id || typeof navigator === 'undefined' || !navigator.onLine) return;
 
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRealtimeReload = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        loadDatabase({ force: true });
+      }, 700);
+    };
+
     const channel = supabase
       .channel(`app_realtime_${patron.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, () => {
-        loadDatabase();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'credits' }, () => {
-        loadDatabase();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'historique_actions' }, () => {
-        loadDatabase();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventes' }, () => {
-        loadDatabase();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'produits' }, () => {
-        loadDatabase();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'employes' }, () => {
-        loadDatabase();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'depenses' }, () => {
-        loadDatabase();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'boutiques' }, () => {
-        loadDatabase();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, scheduleRealtimeReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'credits' }, scheduleRealtimeReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'historique_actions' }, scheduleRealtimeReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventes' }, scheduleRealtimeReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'produits' }, scheduleRealtimeReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'employes' }, scheduleRealtimeReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'depenses' }, scheduleRealtimeReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'boutiques' }, scheduleRealtimeReload)
       .subscribe();
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
   }, [patron?.id, loadDatabase]);
@@ -1828,13 +1826,13 @@ export default function App() {
               onOpenMonAbonnementModal={() => setIsMonAbonnementModalOpen(true)}
             />
           )}
-          {activeTab === 'vendre' && currentUser && <VendreScreen patron={patron} currentUser={currentUser} products={products} onBack={() => setActiveTab('home')} onGoToStock={() => setActiveTab('stock')} onOpenSubscriptionModal={handleOpenSubscriptionModal} onSaleCompleted={() => { loadDatabase(); triggerPostActionPrompt(); }} />}
-          {activeTab === 'mon-argent' && currentUser && currentUser.role === 'patron' && <MonArgentScreen patron={patron} currentUser={currentUser} ventes={ventes} depenses={depenses} credits={credits} products={products} onBack={() => setActiveTab('home')} onDataRefresh={() => loadDatabase()} />}
-          {(activeTab === 'stock' || activeTab === 'ajouter') && currentUser && currentUser.role === 'patron' && <StockScreen patron={patron} products={products} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase()} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
-          {activeTab === 'employes' && currentUser && currentUser.role === 'patron' && <EmployesScreen patron={patron} employes={employes} onBack={() => setActiveTab('home')} onRefresh={loadDatabase} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
-          {activeTab === 'ambassadrice' && currentUser && currentUser.role === 'patron' && <AmbassadriceScreen patron={patron} parrainages={parrainages} onBack={() => setActiveTab('home')} onRefresh={loadDatabase} onPreviewInvite={(slug) => setPreviewInviteSlug(slug)} />}
+          {activeTab === 'vendre' && currentUser && <VendreScreen patron={patron} currentUser={currentUser} products={products} onBack={() => setActiveTab('home')} onGoToStock={() => setActiveTab('stock')} onOpenSubscriptionModal={handleOpenSubscriptionModal} onSilentRefresh={() => loadDatabase({ force: true })} onSaleCompleted={() => { loadDatabase({ force: true }); triggerPostActionPrompt(); }} />}
+          {activeTab === 'mon-argent' && currentUser && currentUser.role === 'patron' && <MonArgentScreen patron={patron} currentUser={currentUser} ventes={ventes} depenses={depenses} credits={credits} products={products} onBack={() => setActiveTab('home')} onDataRefresh={() => loadDatabase({ force: true })} />}
+          {(activeTab === 'stock' || activeTab === 'ajouter') && currentUser && currentUser.role === 'patron' && <StockScreen patron={patron} products={products} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
+          {activeTab === 'employes' && currentUser && currentUser.role === 'patron' && <EmployesScreen patron={patron} employes={employes} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
+          {activeTab === 'ambassadrice' && currentUser && currentUser.role === 'patron' && <AmbassadriceScreen patron={patron} parrainages={parrainages} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onPreviewInvite={(slug) => setPreviewInviteSlug(slug)} />}
           {activeTab === 'historique' && currentUser && currentUser.role === 'patron' && <HistoriqueScreen patron={patron} employes={employes} onBack={() => setActiveTab('home')} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
-          {activeTab === 'mon-abonnement' && currentUser && currentUser.role === 'patron' && patron && <MonAbonnementScreen patron={patron} onBack={() => handleNavigate('home')} onOpenSubscriptionModal={handleOpenSubscriptionModal} onRefreshPatron={loadDatabase} />}
+          {activeTab === 'mon-abonnement' && currentUser && currentUser.role === 'patron' && patron && <MonAbonnementScreen patron={patron} onBack={() => handleNavigate('home')} onOpenSubscriptionModal={handleOpenSubscriptionModal} onRefreshPatron={() => loadDatabase({ force: true })} />}
           {activeTab === 'mes-ventes' && currentUser && <MesVentesScreen currentUser={currentUser} ventes={ventes} boutiqueId={getActiveBoutiqueId(patron)} onBack={() => setActiveTab('home')} />}
           {activeTab === 'mes-boutiques' && currentUser && currentUser.role === 'patron' && (
             <MesBoutiquesScreen
@@ -1848,7 +1846,7 @@ export default function App() {
                   localStorage.setItem('currentBoutiqueId', targetStore.id);
                   setProducts([]);
                   setEmployes([]);
-                  loadDatabase();
+                  loadDatabase({ force: true });
                   setActiveTab('home');
                 }
               }}
@@ -1892,7 +1890,7 @@ export default function App() {
               syncEmployeesSubscription(updated.id, updated.subscription_status || 'trial').catch(console.error);
             }}
             onOpenSubscriptionModal={handleOpenSubscriptionModal}
-            onDataRefresh={loadDatabase}
+            onDataRefresh={() => loadDatabase({ force: true })}
             onNavigate={handleNavigate}
             onOpenMonAbonnementModal={() => setIsMonAbonnementModalOpen(true)}
           />

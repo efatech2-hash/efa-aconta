@@ -30,7 +30,10 @@ import {
   Trash2,
   Laptop,
   Bell,
+  FileText,
+  ChevronRight,
 } from 'lucide-react';
+import { LegalModal, type LegalModalType } from './LegalModals';
 import type { Patron, CurrentUser, Employe } from '../lib/types';
 import { verifyPin, hashPin } from '../lib/security';
 import {
@@ -140,6 +143,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [devicesList, setDevicesList] = useState<EfaDeviceRecord[]>([]);
   const [isLoadingDevices, setIsLoadingDevices] = useState(false);
   const [currentDeviceId, setCurrentDeviceId] = useState<string>('');
+  const [openLegalModal, setOpenLegalModal] = useState<LegalModalType>(null);
 
   // Vider la file de synchronisation (anti-blocage 409)
   const [clearQueueMsg, setClearQueueMsg] = useState<string | null>(null);
@@ -1480,6 +1484,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
         </div>
 
+        {/* Informations légales (Conditions & Confidentialité) */}
+        <div className="rounded-2xl bg-gray-50/90 border border-gray-200 divide-y divide-gray-200 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setOpenLegalModal('conditions')}
+            className="w-full p-3 sm:p-3.5 flex items-center justify-between gap-3 hover:bg-gray-100/80 transition cursor-pointer text-left"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <FileText className="w-4 h-4 text-[#0984E3] shrink-0" />
+              <span className="font-extrabold text-xs sm:text-sm text-gray-900">
+                Conditions d&apos;utilisation
+              </span>
+            </div>
+            <ChevronRight className="w-4 h-4 text-gray-400 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOpenLegalModal('confidentialite')}
+            className="w-full p-3 sm:p-3.5 flex items-center justify-between gap-3 hover:bg-gray-100/80 transition cursor-pointer text-left"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Shield className="w-4 h-4 text-[#6C5CE7] shrink-0" />
+              <span className="font-extrabold text-xs sm:text-sm text-gray-900">
+                Politique de confidentialité
+              </span>
+            </div>
+            <ChevronRight className="w-4 h-4 text-gray-400 shrink-0" />
+          </button>
+        </div>
+
         {/* Forcer mise à jour du cache */}
         <div className="pt-2">
           <button
@@ -1694,6 +1729,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
       )}
+
+      <LegalModal type={openLegalModal} onClose={() => setOpenLegalModal(null)} />
     </div>
   );
 };

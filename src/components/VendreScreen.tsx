@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   ShoppingBag,
   ShoppingCart,
@@ -29,6 +29,7 @@ import { isBoutiquePro } from '../lib/checkLimits';
 import { supabase } from '../lib/supabase';
 import { getActiveBoutiqueId } from '../lib/deviceAuth';
 import { generatePrefixedId } from '../lib/uuid';
+import { getOptimizedProductImageUrl } from '../lib/imageUtils';
 import {
   ensurePatronExistsInSupabase,
   resolveMainPatronId,
@@ -43,6 +44,7 @@ interface VendreScreenProps {
   products: Produit[];
   onBack: () => void;
   onSaleCompleted: () => void;
+  onSilentRefresh?: () => void;
   onGoToStock?: () => void;
   onOpenSubscriptionModal?: (plan?: 'populaire' | 'pro', reason?: string) => void;
 }
@@ -51,12 +53,79 @@ interface CartItem extends VenteItem {
   stockMax: number;
 }
 
+const VENDRE_PAGE_SIZE = 24;
+
+interface VendreProductTileProps {
+  prod: Produit;
+  onAdd: (prod: Produit) => void;
+}
+
+const VendreProductTile = React.memo<VendreProductTileProps>(({ prod, onAdd }) => {
+  const seuil = prod.seuil_alerte ?? 5;
+  const isStockBas = prod.stock_qte <= seuil;
+  const isRupture = prod.stock_qte <= 0;
+  const imgSrc = getOptimizedProductImageUrl(prod.photo_url, 320);
+
+  return (
+    <button
+      type="button"
+      disabled={isRupture}
+      onClick={() => onAdd(prod)}
+      className={`relative p-3 rounded-2xl border-2 text-left transition transform active:scale-95 flex flex-col justify-between bg-white ${
+        isRupture
+          ? 'opacity-50 border-gray-200 cursor-not-allowed'
+          : isStockBas
+          ? 'border-red-400 hover:border-red-500 shadow-md ring-2 ring-red-100'
+          : 'border-gray-200 hover:border-[#6C5CE7] hover:shadow-md'
+      }`}
+    >
+      <div className="relative mb-2 w-full aspect-square rounded-xl overflow-hidden bg-gray-100">
+        <img
+          src={imgSrc}
+          alt={prod.nom}
+          loading="lazy"
+          decoding="async"
+          className="w-full h-full object-cover"
+        />
+
+        {isStockBas && !isRupture && (
+          <span className="absolute top-1 left-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-red-600 text-white animate-pulse shadow">
+            ⚠️ Stock bas ({prod.stock_qte})
+          </span>
+        )}
+
+        {isRupture && (
+          <span className="absolute inset-0 bg-black/60 flex items-center justify-center text-white text-xs font-black">
+            ÉPUISÉ
+          </span>
+        )}
+
+        {!isStockBas && !isRupture && (
+          <span className="absolute top-1 right-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-gray-900/80 text-white">
+            {prod.stock_qte} dispo
+          </span>
+        )}
+      </div>
+
+      <div>
+        <h4 className="font-black text-sm sm:text-base text-gray-900 line-clamp-1">
+          {prod.nom}
+        </h4>
+        <p className="text-base font-black text-[#00B894] mt-0.5">
+          {prod.prix_vente.toLocaleString('fr-FR')} F
+        </p>
+      </div>
+    </button>
+  );
+});
+
 export const VendreScreen: React.FC<VendreScreenProps> = ({
   patron,
   currentUser,
   products,
   onBack,
   onSaleCompleted,
+  onSilentRefresh,
   onGoToStock,
   onOpenSubscriptionModal,
 }) => {
@@ -66,8 +135,10 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
   const [resteAPayer, setResteAPayer] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [visibleCount, setVisibleCount] = useState<number>(VENDRE_PAGE_SIZE);
   const [isBlockedUser, setIsBlockedUser] = useState<boolean>(false);
   const [saleError, setSaleError] = useState<string | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   // Vérification si employé bloqué ou supprimé
   useEffect(() => {
@@ -80,15 +151,44 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     }
   }, [currentUser.id, currentUser.role]);
 
-  const accord = getAccord(currentUser.genre);
+  const accord = useMemo(() => getAccord(currentUser.genre), [currentUser.genre]);
 
-  // Filtrage des produits par recherche manuelle ou vocale
-  const filteredProducts = products.filter((p) =>
-    p.nom.toLowerCase().includes(searchQuery.trim().toLowerCase())
+  // Filtrage mémoïsé des produits par recherche manuelle ou vocale (sur TOUS les produits)
+  const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter((p) => p.nom.toLowerCase().includes(q));
+  }, [products, searchQuery]);
+
+  // Réinitialiser la pagination lorsque la recherche change
+  useEffect(() => {
+    setVisibleCount(VENDRE_PAGE_SIZE);
+  }, [searchQuery]);
+
+  const displayedProducts = useMemo(
+    () => filteredProducts.slice(0, visibleCount),
+    [filteredProducts, visibleCount]
   );
 
+  // Chargement progressif automatique au scroll sur le sentinel
+  useEffect(() => {
+    if (visibleCount >= filteredProducts.length) return;
+    const node = loadMoreRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((prev) => Math.min(filteredProducts.length, prev + VENDRE_PAGE_SIZE));
+        }
+      },
+      { rootMargin: '200px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visibleCount, filteredProducts.length]);
+
   // Traitement retour de la recherche vocale
-  const handleVoiceSearchResult = (transcript: string) => {
+  const handleVoiceSearchResult = useCallback((transcript: string) => {
     const term = transcript.trim().toLowerCase();
     const matching = products.filter((p) =>
       p.nom.toLowerCase().includes(term)
@@ -100,7 +200,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     } else {
       speakFrench(`Aucun produit trouvé pour ${transcript}`);
     }
-  };
+  }, [products]);
   const [generatedTicket, setGeneratedTicket] = useState<{
     ticketId: string;
     pdfBlobUrl: string;
@@ -114,7 +214,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
   } | null>(null);
 
   // Ajout d'un produit au panier
-  const handleAddToCart = (prod: Produit) => {
+  const handleAddToCart = useCallback((prod: Produit) => {
     if (prod.stock_qte <= 0) {
       speakFrench('Attention, ce produit est en rupture de stock.');
       return;
@@ -153,10 +253,10 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     });
 
     speakFrench(`${prod.nom} ajouté au panier`);
-  };
+  }, []);
 
   // Mise à jour de quantité
-  const handleUpdateQty = (produitId: string, delta: number) => {
+  const handleUpdateQty = useCallback((produitId: string, delta: number) => {
     setCart((prev) =>
       prev
         .map((item) => {
@@ -172,10 +272,10 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
         })
         .filter((item) => item.qte > 0)
     );
-  };
+  }, []);
 
   // NÉGOCIATION DE PRIX : modification libre du prix unitaire
-  const handleUpdatePrice = (produitId: string, newPriceStr: string) => {
+  const handleUpdatePrice = useCallback((produitId: string, newPriceStr: string) => {
     const newPrice = Math.max(0, parseInt(newPriceStr, 10) || 0);
     setCart((prev) =>
       prev.map((item) => {
@@ -189,14 +289,17 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
         return item;
       })
     );
-  };
+  }, []);
 
-  const handleRemoveItem = (produitId: string) => {
+  const handleRemoveItem = useCallback((produitId: string) => {
     setCart((prev) => prev.filter((item) => item.produit_id !== produitId));
-  };
+  }, []);
 
-  // Total général panier
-  const totalGeneral = cart.reduce((sum, item) => sum + item.sous_total, 0);
+  // Total général panier mémoïsé
+  const totalGeneral = useMemo(
+    () => cart.reduce((sum, item) => sum + item.sous_total, 0),
+    [cart]
+  );
 
   // Génération du Ticket PDF avec jsPDF
   const generateTicketPDF = (ticketId: string, isCreditSale: boolean, reste: number): { pdfDoc: jsPDF; pdfBlobUrl: string } => {
@@ -282,9 +385,9 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     return { pdfDoc: doc, pdfBlobUrl: blobUrl as unknown as string };
   };
 
-  // Validation finale du Panier
+  // Validation finale du Panier (Réponse instantanée après réservation atomique du stock)
   const handleFinalSale = async (creditMode: boolean) => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || isLoading) return;
 
     // Check avant vente : si l'employé est bloqué ou supprimé
     if (currentUser.role !== 'patron') {
@@ -300,19 +403,17 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     setSaleError(null);
     setIsLoading(true);
 
+    const cartSnapshot = [...cart];
+    const totalSnapshot = totalGeneral;
+    const clientNomSnapshot = clientNom.trim();
     const ticketId = generatePrefixedId('tck');
     const nowIso = new Date().toISOString();
-    const parsedReste = creditMode ? parseInt(resteAPayer, 10) || totalGeneral : 0;
+    const parsedReste = creditMode ? parseInt(resteAPayer, 10) || totalSnapshot : 0;
 
     // RÈGLE 1 & 3 : patron_id = patron principal (Boutique 1), boutique_id = boutique active (btq_... ou btq_sub_...)
     const activeBoutiqueId = getActiveBoutiqueId(patron);
     const mainPatronId = (await resolveMainPatronId(patron)) || patron.id;
     const isOnlineGlobal = typeof navigator !== 'undefined' && navigator.onLine;
-
-    if (isOnlineGlobal) {
-      // RÈGLE 2 : Vérifier / upsert patron principal dans `patrons` avant toute écriture
-      await ensurePatronExistsInSupabase(mainPatronId, patron);
-    }
 
     const reservedStockItems: Array<{ productId: string; qty: number; newStock: number; offlineQueued?: boolean }> = [];
 
@@ -320,7 +421,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
       // PHASE 1 : RÉSERVATION ATOMIQUE DU STOCK POUR TOUS LES ARTICLES AVANT TOUTE VENTE OU CAISSE
       // Empêche 2 vendeurs simultanés de vendre le dernier article en double
       const confirmedStockMap = new Map<string, { newStock: number; offlineQueued?: boolean }>();
-      for (const item of cart) {
+      for (const item of cartSnapshot) {
         const resStock = await atomicDecrementProductStock({
           productId: item.produit_id,
           boutiqueId: activeBoutiqueId,
@@ -329,7 +430,6 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
         });
 
         if (!resStock.success) {
-          // Rollback des articles déjà réservés dans ce même panier
           for (const prev of reservedStockItems) {
             await restoreProductStock({
               productId: prev.productId,
@@ -362,25 +462,37 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
         });
       }
 
+      // PHASE 2 : Préparer les enregistrements & écrire IMMÉDIATEMENT dans le cache local Dexie
       let firstVenteId = '';
       let remainingCreditToAssign = parsedReste;
+      const preparedSales: Array<{
+        venteId: string;
+        saleRecord: any;
+        rowVente: any;
+        rowTransaction: any;
+        produitId: string;
+        newStock: number;
+        offlineQueued?: boolean;
+      }> = [];
 
-      // 1. Sauvegarder chaque ligne de vente et décrémenter les stocks directement dans Supabase & local
-      for (let idx = 0; idx < cart.length; idx++) {
-        const item = cart[idx];
-        // RÈGLE : ID unique neuf avec crypto.randomUUID()
+      for (let idx = 0; idx < cartSnapshot.length; idx++) {
+        const item = cartSnapshot[idx];
         const venteId = generatePrefixedId('vte');
         if (!firstVenteId) firstVenteId = venteId;
-        const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
 
         const itemReste = creditMode
-          ? (cart.length === 1
+          ? (cartSnapshot.length === 1
               ? parsedReste
               : Math.min(item.sous_total, Math.max(0, remainingCreditToAssign)))
           : 0;
         if (creditMode) {
           remainingCreditToAssign = Math.max(0, remainingCreditToAssign - itemReste);
         }
+
+        const resolvedClient = clientNomSnapshot || (creditMode ? 'Sans nom' : 'Client Comptant');
+        const stockMeta = confirmedStockMap.get(item.produit_id);
+        const currentProd = products.find((p) => p.id === item.produit_id);
+        const newStock = stockMeta?.newStock ?? Math.max(0, (currentProd?.stock_qte ?? 0) - item.qte);
 
         const saleRecord = {
           id: venteId,
@@ -391,7 +503,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
           produit_nom: item.produit_nom,
           qte: item.qte,
           montant_total: item.sous_total,
-          client_nom: clientNom.trim() || (creditMode ? 'Sans nom' : 'Client Comptant'),
+          client_nom: resolvedClient,
           est_credit: creditMode,
           reste_a_payer: itemReste,
           status: 'active' as const,
@@ -401,16 +513,9 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
           vendu_par_nom: currentUser.nom,
           vendu_par_genre: currentUser.genre,
           date: nowIso,
-          synced: isOnline,
-          items: cart,
+          synced: isOnlineGlobal,
+          items: cartSnapshot,
         };
-
-        // Stock déjà décrémenté atomiquement en Phase 1
-        const currentProd = products.find((p) => p.id === item.produit_id);
-        const stockMeta = confirmedStockMap.get(item.produit_id);
-        const newStock = stockMeta?.newStock ?? Math.max(0, (currentProd?.stock_qte ?? 0) - item.qte);
-
-        let onlineSaved = false;
 
         const rowVente = {
           id: venteId,
@@ -421,7 +526,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
           produit_nom: item.produit_nom,
           qte: item.qte,
           montant_total: item.sous_total,
-          client_nom: saleRecord.client_nom,
+          client_nom: resolvedClient,
           est_credit: creditMode,
           reste_a_payer: itemReste,
           status: 'active',
@@ -431,7 +536,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
           vendu_par_nom: currentUser.nom,
           vendu_par_genre: currentUser.genre,
           date: nowIso,
-          synced: isOnline,
+          synced: isOnlineGlobal,
         };
 
         const rowTransaction = {
@@ -445,7 +550,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
           quantite: item.qte,
           montant: item.sous_total,
           montant_total: item.sous_total,
-          client_nom: saleRecord.client_nom,
+          client_nom: resolvedClient,
           est_credit: creditMode,
           reste_a_payer: itemReste,
           type: 'vente',
@@ -455,204 +560,240 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
           date: nowIso,
         };
 
-        // A. Sauvegarde DIRECTE dans Supabase 'transactions' & 'ventes' (le stock a déjà été verrouillé atomiquement)
-        if (isOnline) {
-          try {
-            // UPSERT table transactions (onConflict: 'id')
-            let resTx: any = await supabase
-              .from('transactions')
-              .upsert(rowTransaction, { onConflict: 'id' });
-
-            if (resTx?.error && (resTx.error.code === 'PGRST204' || resTx.error.code === '42703' || String(resTx.error.message || '').includes('reste_a_payer'))) {
-              const fallbackTx: any = { ...rowTransaction };
-              delete fallbackTx.reste_a_payer;
-              resTx = await supabase.from('transactions').upsert(fallbackTx, { onConflict: 'id' });
-            }
-
-            // Synchronisation miroir ventes
-            try {
-              const resV = await supabase.from('ventes').upsert(rowVente, { onConflict: 'id' });
-              if (resV?.error && (resV.error.code === 'PGRST204' || resV.error.code === '42703')) {
-                const fallbackVente: any = { ...rowVente };
-                delete fallbackVente.employee_id;
-                await supabase.from('ventes').upsert(fallbackVente, { onConflict: 'id' });
-              }
-            } catch {}
-
-            const isTxSuccess = !resTx?.error || resTx?.status === 409 || resTx?.error?.code === '23505';
-            if (isTxSuccess) {
-              onlineSaved = true;
-              if (resTx?.status === 409 || resTx?.error?.code === '23505') {
-                console.log('[Sync 409 Déjà présent]', 'transactions', venteId);
-              }
-            }
-          } catch (ventErr) {
-            console.warn('[VendreScreen] Note insertion vente transactions Supabase:', ventErr);
-          }
-        }
-
-        // B. Si hors-ligne ou erreur de transmission : placer dans la file d'attente hors-ligne Dexie
-        if (!onlineSaved) {
-          saleRecord.synced = false;
-          await queueSyncItem('ventes', 'insert', venteId, rowVente);
-          await queueSyncItem('transactions', 'insert', venteId, rowTransaction);
-          if (stockMeta?.offlineQueued || !isOnline) {
-            await queueSyncItem('produits', 'update', item.produit_id, { stock_qte: newStock });
-          }
-        } else {
-          saleRecord.synced = true;
-        }
-
-        // Cache local Dexie
-        await db.ventes.put(saleRecord);
-        await db.produits.update(item.produit_id, { stock_qte: newStock });
+        preparedSales.push({
+          venteId,
+          saleRecord,
+          rowVente,
+          rowTransaction,
+          produitId: item.produit_id,
+          newStock,
+          offlineQueued: stockMeta?.offlineQueued,
+        });
       }
 
-      // 2. Si crédit / reste à payer > 0, enregistrer dans la table credits avec id = id de cette vente (ou ticketId si multi-articles)
-      if (creditMode && parsedReste > 0) {
-        const creditId = (cart.length === 1 && firstVenteId) ? firstVenteId : ticketId;
-        const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
-        const montantPayeInitial = Math.max(0, totalGeneral - parsedReste);
+      // Écriture locale Dexie immédiate pour toutes les lignes + stock local
+      await Promise.all([
+        db.ventes.bulkPut(preparedSales.map((s) => s.saleRecord)),
+        ...preparedSales.map((s) => db.produits.update(s.produitId, { stock_qte: s.newStock })),
+      ]);
 
+      // Crédit local Dexie immédiat si besoin
+      let preparedCredit: { creditId: string; creditRecord: Credit; payload: any } | null = null;
+      if (creditMode && parsedReste > 0) {
+        const creditId = (cartSnapshot.length === 1 && firstVenteId) ? firstVenteId : ticketId;
+        const montantPayeInitial = Math.max(0, totalSnapshot - parsedReste);
         const supabaseCreditPayload = buildCreditSupabasePayload({
           id: creditId,
           patron_id: mainPatronId,
           boutique_id: activeBoutiqueId,
-          client_nom: clientNom.trim() || 'Sans nom',
-          montant_total: totalGeneral,
+          client_nom: clientNomSnapshot || 'Sans nom',
+          montant_total: totalSnapshot,
           montant_paye: montantPayeInitial,
           reste_a_payer: parsedReste,
           dernier_paiement: nowIso,
         });
-
         const creditRecord: Credit = {
           id: creditId,
-          sale_id: cart.length === 1 ? firstVenteId : ticketId,
+          sale_id: cartSnapshot.length === 1 ? firstVenteId : ticketId,
           patron_id: mainPatronId,
           boutique_id: activeBoutiqueId,
-          client_nom: clientNom.trim() || 'Sans nom',
-          montant_initial: totalGeneral,
-          montant_total: totalGeneral,
+          client_nom: clientNomSnapshot || 'Sans nom',
+          montant_initial: totalSnapshot,
+          montant_total: totalSnapshot,
           montant_paye: montantPayeInitial,
           reste_a_payer: parsedReste,
           telephone: '',
           dernier_paiement: nowIso,
           status: 'en_cours',
           statut: 'en_cours',
-          synced: isOnline,
+          synced: isOnlineGlobal,
         };
-
-        let creditOnlineSaved = false;
-        if (isOnline) {
-          try {
-            const resCred: any = await supabase
-              .from('credits')
-              .upsert(supabaseCreditPayload, { onConflict: 'id' });
-            const isCredSuccess = !resCred?.error || resCred?.status === 409 || resCred?.error?.code === '23505';
-            if (isCredSuccess) {
-              creditOnlineSaved = true;
-              if (resCred?.status === 409 || resCred?.error?.code === '23505') {
-                console.log('[Sync 409 Déjà présent]', 'credits', creditId);
-              }
-            } else {
-              console.warn('[VendreScreen] Erreur upsert credits:', resCred?.error);
-            }
-          } catch (cErr) {
-            console.warn('[VendreScreen] Note crédit Supabase:', cErr);
-          }
-        }
-
-        if (!creditOnlineSaved) {
-          creditRecord.synced = false;
-          await queueSyncItem('credits', 'insert', creditId, supabaseCreditPayload);
-        } else {
-          creditRecord.synced = true;
-        }
-
         await db.credits.put(creditRecord);
+        preparedCredit = { creditId, creditRecord, payload: supabaseCreditPayload };
       }
 
-      // 3. CAISSE INDÉPENDANTE : Mise à jour STRICTEMENT du solde de activeBoutiqueId (jamais la boutique principale depuis Boutique 2/3)
-      const montantEntreEnCaisse = creditMode ? Math.max(0, totalGeneral - parsedReste) : totalGeneral;
+      // Solde local Dexie optimiste immédiat pour cette boutique uniquement
+      const montantEntreEnCaisse = creditMode ? Math.max(0, totalSnapshot - parsedReste) : totalSnapshot;
       if (montantEntreEnCaisse > 0) {
-        let finalNewSolde = (Number(patron.solde) || 0) + montantEntreEnCaisse;
-        if (typeof navigator !== 'undefined' && navigator.onLine) {
-          try {
-            const { data: btqData } = await supabase
-              .from('boutiques')
-              .select('solde')
-              .eq('id', activeBoutiqueId)
-              .maybeSingle();
-            let currentSolde = btqData?.solde !== null && btqData?.solde !== undefined && !isNaN(Number(btqData.solde))
-              ? Number(btqData.solde)
-              : NaN;
-            if (isNaN(currentSolde)) {
-              const { data: pData } = await supabase
-                .from('patrons')
-                .select('solde')
-                .eq('id', activeBoutiqueId)
-                .maybeSingle();
-              currentSolde = pData?.solde !== null && pData?.solde !== undefined && !isNaN(Number(pData.solde))
-                ? Number(pData.solde)
-                : 0;
-            }
-            finalNewSolde = currentSolde + montantEntreEnCaisse;
-            await supabase.from('boutiques').update({ solde: finalNewSolde }).eq('id', activeBoutiqueId);
-            await supabase.from('patrons').update({ solde: finalNewSolde }).eq('id', activeBoutiqueId);
-          } catch (sErr) {
-            console.warn('[VendreScreen] Note mise à jour solde caisse Supabase:', sErr);
-          }
-        }
-        patron.solde = finalNewSolde;
+        const optimisticSolde = (Number(patron.solde) || 0) + montantEntreEnCaisse;
+        patron.solde = optimisticSolde;
         try {
-          await db.patrons.update(activeBoutiqueId, { solde: finalNewSolde });
+          await db.patrons.update(activeBoutiqueId, { solde: optimisticSolde });
           if (patron.id !== activeBoutiqueId) {
-            await db.patrons.update(patron.id, { solde: finalNewSolde });
+            await db.patrons.update(patron.id, { solde: optimisticSolde });
           }
         } catch {}
       }
 
-      // MODIF 1: Log historique complet de la vente
-      const saleDescription = cart.length === 1
-        ? `Vente ${cart[0].qte}x ${cart[0].produit_nom} à ${cart[0].sous_total}F par ${currentUser.role === 'patron' ? 'Patron' : (currentUser.prenom || currentUser.nom)}`
-        : `Vente panier (${cart.map((c) => `${c.qte}x ${c.produit_nom}`).join(', ')}) total ${totalGeneral}F par ${currentUser.role === 'patron' ? 'Patron' : (currentUser.prenom || currentUser.nom)}`;
-
-      await logAction({
-        patron_id: mainPatronId,
-        boutique_id: activeBoutiqueId,
-        user_id: currentUser.id,
-        employe_id: currentUser.role === 'patron' ? null : currentUser.id,
-        employe_nom: currentUser.role === 'patron' ? undefined : (currentUser.prenom || currentUser.nom),
-        action_type: 'vente',
-        description: saleDescription,
-        montant: totalGeneral,
-      });
-
-      // Synchronisation immédiate de l'état de l'application (Mon Argent / Caisse mis à jour sans attendre)
-      try {
-        onSaleCompleted();
-      } catch {}
-
-      // 4. Générer le ticket PDF
+      // PHASE 3 : RETOUR UTILISATEUR INSTANTANÉ (Ticket PDF + Voix + Libération bouton)
       const { pdfDoc, pdfBlobUrl } = generateTicketPDF(ticketId, creditMode, parsedReste);
-
       setGeneratedTicket({
         ticketId,
         pdfDoc,
         pdfBlobUrl,
-        clientNom: clientNom.trim() || (creditMode ? 'Client Crédit' : 'Client Comptant'),
-        total: totalGeneral,
-        items: [...cart],
+        clientNom: clientNomSnapshot || (creditMode ? 'Client Crédit' : 'Client Comptant'),
+        total: totalSnapshot,
+        items: cartSnapshot,
         dateStr: new Date().toLocaleDateString('fr-FR'),
         estCredit: creditMode,
         reste: parsedReste,
       });
+      setIsLoading(false);
 
       const messageVocal = creditMode
-        ? `Vente à crédit enregistrée pour un total de ${totalGeneral.toLocaleString('fr-FR')} francs. Ticket PDF prêt !`
-        : `Vente comptant de ${totalGeneral.toLocaleString('fr-FR')} francs enregistrée avec succès. Ticket PDF prêt !`;
-
+        ? `Vente à crédit enregistrée pour un total de ${totalSnapshot.toLocaleString('fr-FR')} francs. Ticket PDF prêt !`
+        : `Vente comptant de ${totalSnapshot.toLocaleString('fr-FR')} francs enregistrée avec succès. Ticket PDF prêt !`;
       speakFrench(messageVocal);
+
+      // PHASE 4 : SYNCHRONISATION DISTANTE SUPABASE PARALLÈLE EN ARRIÈRE-PLAN (sans bloquer la caisse)
+      void (async () => {
+        try {
+          if (isOnlineGlobal) {
+            await ensurePatronExistsInSupabase(mainPatronId, patron);
+          }
+
+          await Promise.all(
+            preparedSales.map(async (s) => {
+              let onlineSaved = false;
+              if (isOnlineGlobal) {
+                try {
+                  const [txAttempt, vAttempt] = await Promise.all([
+                    (async () => {
+                      let resTx: any = await supabase.from('transactions').upsert(s.rowTransaction, { onConflict: 'id' });
+                      if (resTx?.error && (resTx.error.code === 'PGRST204' || resTx.error.code === '42703' || String(resTx.error.message || '').includes('reste_a_payer'))) {
+                        const fallbackTx: any = { ...s.rowTransaction };
+                        delete fallbackTx.reste_a_payer;
+                        resTx = await supabase.from('transactions').upsert(fallbackTx, { onConflict: 'id' });
+                      }
+                      return resTx;
+                    })(),
+                    (async () => {
+                      const resV = await supabase.from('ventes').upsert(s.rowVente, { onConflict: 'id' });
+                      if (resV?.error && (resV.error.code === 'PGRST204' || resV.error.code === '42703')) {
+                        const fallbackVente: any = { ...s.rowVente };
+                        delete fallbackVente.employee_id;
+                        return await supabase.from('ventes').upsert(fallbackVente, { onConflict: 'id' });
+                      }
+                      return resV;
+                    })(),
+                  ]);
+                  const isTxSuccess = !txAttempt?.error || txAttempt?.status === 409 || txAttempt?.error?.code === '23505';
+                  const isVSuccess = !vAttempt?.error || vAttempt?.status === 409 || vAttempt?.error?.code === '23505';
+                  if (isTxSuccess && isVSuccess) {
+                    onlineSaved = true;
+                  }
+                } catch (ventErr) {
+                  console.warn('[VendreScreen] Note insertion vente transactions Supabase:', ventErr);
+                }
+              }
+
+              if (!onlineSaved) {
+                await db.ventes.update(s.venteId, { synced: false });
+                await queueSyncItem('ventes', 'insert', s.venteId, s.rowVente);
+                await queueSyncItem('transactions', 'insert', s.venteId, s.rowTransaction);
+                if (s.offlineQueued || !isOnlineGlobal) {
+                  await queueSyncItem('produits', 'update', s.produitId, { stock_qte: s.newStock });
+                }
+              } else {
+                await db.ventes.update(s.venteId, { synced: true });
+              }
+            })
+          );
+
+          const postWriteTasks: Promise<any>[] = [];
+
+          if (preparedCredit) {
+            postWriteTasks.push(
+              (async () => {
+                let creditOnlineSaved = false;
+                if (isOnlineGlobal) {
+                  try {
+                    const resCred: any = await supabase
+                      .from('credits')
+                      .upsert(preparedCredit.payload, { onConflict: 'id' });
+                    if (!resCred?.error || resCred?.status === 409 || resCred?.error?.code === '23505') {
+                      creditOnlineSaved = true;
+                    }
+                  } catch (cErr) {
+                    console.warn('[VendreScreen] Note crédit Supabase:', cErr);
+                  }
+                }
+                if (!creditOnlineSaved) {
+                  await db.credits.update(preparedCredit.creditId, { synced: false });
+                  await queueSyncItem('credits', 'insert', preparedCredit.creditId, preparedCredit.payload);
+                } else {
+                  await db.credits.update(preparedCredit.creditId, { synced: true });
+                }
+              })()
+            );
+          }
+
+          if (montantEntreEnCaisse > 0 && isOnlineGlobal) {
+            postWriteTasks.push(
+              (async () => {
+                try {
+                  const { data: btqData } = await supabase
+                    .from('boutiques')
+                    .select('solde')
+                    .eq('id', activeBoutiqueId)
+                    .maybeSingle();
+                  let currentSolde = btqData?.solde !== null && btqData?.solde !== undefined && !isNaN(Number(btqData.solde))
+                    ? Number(btqData.solde)
+                    : NaN;
+                  if (isNaN(currentSolde)) {
+                    const { data: pData } = await supabase
+                      .from('patrons')
+                      .select('solde')
+                      .eq('id', activeBoutiqueId)
+                      .maybeSingle();
+                    currentSolde = pData?.solde !== null && pData?.solde !== undefined && !isNaN(Number(pData.solde))
+                      ? Number(pData.solde)
+                      : 0;
+                  }
+                  const finalNewSolde = currentSolde + montantEntreEnCaisse;
+                  await Promise.all([
+                    supabase.from('boutiques').update({ solde: finalNewSolde }).eq('id', activeBoutiqueId),
+                    supabase.from('patrons').update({ solde: finalNewSolde }).eq('id', activeBoutiqueId),
+                  ]);
+                  patron.solde = finalNewSolde;
+                  await db.patrons.update(activeBoutiqueId, { solde: finalNewSolde });
+                  if (patron.id !== activeBoutiqueId) {
+                    await db.patrons.update(patron.id, { solde: finalNewSolde });
+                  }
+                } catch (sErr) {
+                  console.warn('[VendreScreen] Note mise à jour solde caisse Supabase:', sErr);
+                }
+              })()
+            );
+          }
+
+          const saleDescription = cartSnapshot.length === 1
+            ? `Vente ${cartSnapshot[0].qte}x ${cartSnapshot[0].produit_nom} à ${cartSnapshot[0].sous_total}F par ${currentUser.role === 'patron' ? 'Patron' : (currentUser.prenom || currentUser.nom)}`
+            : `Vente panier (${cartSnapshot.map((c) => `${c.qte}x ${c.produit_nom}`).join(', ')}) total ${totalSnapshot}F par ${currentUser.role === 'patron' ? 'Patron' : (currentUser.prenom || currentUser.nom)}`;
+
+          postWriteTasks.push(
+            logAction({
+              patron_id: mainPatronId,
+              boutique_id: activeBoutiqueId,
+              user_id: currentUser.id,
+              employe_id: currentUser.role === 'patron' ? null : currentUser.id,
+              employe_nom: currentUser.role === 'patron' ? undefined : (currentUser.prenom || currentUser.nom),
+              action_type: 'vente',
+              description: saleDescription,
+              montant: totalSnapshot,
+            }).catch(console.error)
+          );
+
+          await Promise.allSettled(postWriteTasks);
+          if (onSilentRefresh) {
+            onSilentRefresh();
+          } else {
+            onSaleCompleted();
+          }
+        } catch (bgErr) {
+          console.warn('[VendreScreen] Erreur sync arrière-plan vente:', bgErr);
+        }
+      })();
     } catch (err) {
       console.error('Erreur vente panier:', err);
       speakFrench('Erreur lors de la vente.');
@@ -863,66 +1004,32 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {filteredProducts.map((prod) => {
-              // CORRECTION 2 : Détection seuil alerte stock bas
-              const seuil = prod.seuil_alerte ?? 5;
-              const isStockBas = prod.stock_qte <= seuil;
-              const isRupture = prod.stock_qte <= 0;
-
-              return (
-                <button
-                  key={prod.id}
-                  type="button"
-                  disabled={isRupture}
-                  onClick={() => handleAddToCart(prod)}
-                  className={`relative p-3 rounded-2xl border-2 text-left transition transform active:scale-95 flex flex-col justify-between bg-white ${
-                    isRupture
-                      ? 'opacity-50 border-gray-200 cursor-not-allowed'
-                      : isStockBas
-                      ? 'border-red-400 hover:border-red-500 shadow-md ring-2 ring-red-100'
-                      : 'border-gray-200 hover:border-[#6C5CE7] hover:shadow-md'
-                  }`}
-                >
-                  <div className="relative mb-2 w-full aspect-square rounded-xl overflow-hidden bg-gray-100">
-                    <img
-                      src={prod.photo_url || 'https://images.unsplash.com/photo-1578587018452-892bacefd3f2?auto=format&fit=crop&w=400&q=80'}
-                      alt={prod.nom}
-                      className="w-full h-full object-cover"
-                    />
-
-                    {/* CORRECTION 2: BADGE ROUGE CLIGNOTANT STOCK BAS */}
-                    {isStockBas && !isRupture && (
-                      <span className="absolute top-1 left-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-red-600 text-white animate-pulse shadow">
-                        ⚠️ Stock bas ({prod.stock_qte})
-                      </span>
-                    )}
-
-                    {isRupture && (
-                      <span className="absolute inset-0 bg-black/60 flex items-center justify-center text-white text-xs font-black">
-                        ÉPUISÉ
-                      </span>
-                    )}
-
-                    {!isStockBas && !isRupture && (
-                      <span className="absolute top-1 right-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-gray-900/80 text-white">
-                        {prod.stock_qte} dispo
-                      </span>
-                    )}
-                  </div>
-
-                  <div>
-                    <h4 className="font-black text-sm sm:text-base text-gray-900 line-clamp-1">
-                      {prod.nom}
-                    </h4>
-                    <p className="text-base font-black text-[#00B894] mt-0.5">
-                      {prod.prix_vente.toLocaleString('fr-FR')} F
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
-            </div>
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {displayedProducts.map((prod) => (
+                  <VendreProductTile
+                    key={prod.id}
+                    prod={prod}
+                    onAdd={handleAddToCart}
+                  />
+                ))}
+              </div>
+              {visibleCount < filteredProducts.length && (
+                <div ref={loadMoreRef} className="pt-2 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setVisibleCount((prev) =>
+                        Math.min(filteredProducts.length, prev + VENDRE_PAGE_SIZE)
+                      )
+                    }
+                    className="px-5 py-2.5 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-800 font-black text-xs sm:text-sm border border-gray-200 transition cursor-pointer"
+                  >
+                    Afficher plus ({filteredProducts.length - visibleCount} restant(s))
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
 

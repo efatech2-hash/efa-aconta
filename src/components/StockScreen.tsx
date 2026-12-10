@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   Pencil,
@@ -34,6 +34,7 @@ import { checkProductQuota, uploadProductImage } from '../lib/productStorage';
 import { normalizePlanForCompression, type ProductPlan } from '../lib/productCompressor';
 import { supabase } from '../lib/supabase';
 import { upsertProduitSafely } from '../lib/supabaseHelper';
+import { getOptimizedProductImageUrl } from '../lib/imageUtils';
 import {
   takePhotoFromCamera,
   pickPhotoFromGallery,
@@ -42,6 +43,136 @@ import {
   restoreFormState,
   clearFormState,
 } from '../lib/camera';
+
+const STOCK_PAGE_SIZE = 30;
+const stockFetchCache = new Map<string, number>();
+
+interface StockProductCardProps {
+  p: Produit;
+  isBas: boolean;
+  onEdit: (p: Produit) => void;
+  onAdjustQte: (p: Produit, delta: number) => void;
+}
+
+const StockProductCard = React.memo<StockProductCardProps>(({ p, isBas, onEdit, onAdjustQte }) => {
+  const marge = p.prix_vente - p.prix_achat;
+  const imgSrc = getOptimizedProductImageUrl(p.photo_url, 360);
+
+  return (
+    <div
+      className={`bg-white rounded-3xl border-2 overflow-hidden shadow-sm hover:shadow-md transition flex flex-col justify-between ${
+        isBas
+          ? 'border-red-400 ring-2 ring-red-100'
+          : 'border-gray-200'
+      }`}
+    >
+      {/* Conteneur Image avec bouton Modifier rouge #EF4444 */}
+      <div className="relative w-full aspect-square bg-gray-100 overflow-hidden">
+        <img
+          src={imgSrc}
+          alt={p.nom}
+          loading="lazy"
+          decoding="async"
+          className="w-full h-full object-cover"
+        />
+
+        {/* Badge statut stock en haut à gauche */}
+        <div className="absolute top-2 left-2 z-10">
+          {p.stock_qte <= 0 ? (
+            <span className="px-2.5 py-1 rounded-full bg-red-600 text-white font-black text-xs shadow">
+              RUPTURE
+            </span>
+          ) : isBas ? (
+            <span className="px-2.5 py-1 rounded-full bg-amber-500 text-white font-black text-xs shadow flex items-center gap-1">
+              <AlertTriangle className="w-3 h-3" />
+              STOCK BAS ({p.stock_qte})
+            </span>
+          ) : (
+            <span className="px-2.5 py-1 rounded-full bg-emerald-600 text-white font-black text-xs shadow">
+              {p.stock_qte} en stock
+            </span>
+          )}
+        </div>
+
+        {/* CORRECTION 5 : BOUTON ROND ROUGE #EF4444 ANGLE HAUT DROIT AVEC ICÔNE CRAYON ✏️ */}
+        <button
+          type="button"
+          onClick={() => onEdit(p)}
+          style={{
+            position: 'absolute',
+            top: '8px',
+            right: '8px',
+            zIndex: 10,
+            width: '32px',
+            height: '32px',
+            borderRadius: '50%',
+            backgroundColor: '#EF4444',
+          }}
+          className="text-white flex items-center justify-center shadow-lg hover:bg-red-600 active:scale-90 transition cursor-pointer border-2 border-white"
+          title="Modifier l'article"
+        >
+          <Pencil className="w-4 h-4 stroke-[2.5]" />
+        </button>
+
+        {/* Prix de vente en bas de l'image */}
+        <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between pointer-events-none">
+          <span className="px-2.5 py-1 rounded-xl bg-black/75 backdrop-blur-sm text-white font-black text-sm">
+            {p.prix_vente.toLocaleString('fr-FR')} F
+          </span>
+          {p.categorie && (
+            <span className="px-2 py-0.5 rounded-lg bg-white/90 text-gray-800 font-bold text-[10px] uppercase">
+              {p.categorie}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Détails & Réajustement direct de quantité */}
+      <div className="p-3.5 space-y-2.5 flex-1 flex flex-col justify-between">
+        <div>
+          <h4 className="font-black text-base text-gray-900 line-clamp-1">
+            {p.nom}
+          </h4>
+          <div className="flex items-center justify-between text-xs font-bold text-gray-500 mt-0.5">
+            <span>Achat: {p.prix_achat.toLocaleString('fr-FR')} F</span>
+            <span className={marge >= 0 ? 'text-emerald-600' : 'text-red-500'}>
+              Marge: +{marge.toLocaleString('fr-FR')} F
+            </span>
+          </div>
+        </div>
+
+        {/* Réajustement direct +/- depuis la carte */}
+        <div className="flex items-center justify-between gap-1 w-full mt-2 px-1.5 py-1 bg-gray-50 rounded-lg min-w-0">
+          <span className="text-[10px] sm:text-xs font-bold text-gray-500 uppercase truncate">
+            <span className="hidden sm:inline">QUANTITÉ :</span>
+            <span className="sm:hidden">QTÉ:</span>
+          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => onAdjustQte(p, -1)}
+              className="w-7 h-7 flex items-center justify-center bg-white border border-gray-300 rounded-full font-black text-sm active:scale-90 transition cursor-pointer hover:bg-gray-100"
+              title="Diminuer d'une unité (-1)"
+            >
+              −
+            </button>
+            <span className={`w-5 text-center font-black text-sm ${isBas ? 'text-red-600' : 'text-gray-900'}`}>
+              {p.stock_qte}
+            </span>
+            <button
+              type="button"
+              onClick={() => onAdjustQte(p, 1)}
+              className="w-7 h-7 flex items-center justify-center bg-white border border-gray-300 rounded-full font-black text-sm active:scale-90 transition cursor-pointer hover:bg-gray-100"
+              title="Augmenter d'une unité (+1)"
+            >
+              +
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
 
 interface StockScreenProps {
   patron: Patron;
@@ -86,6 +217,8 @@ export const StockScreen: React.FC<StockScreenProps> = ({
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [visibleNormalCount, setVisibleNormalCount] = useState<number>(STOCK_PAGE_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   // COMPTE PARTAGÉ PAR PATRON : Total produits actifs sur TOUTES les boutiques du patron (Principale + Boutique 2 + Boutique 3)
   const isPro = isProActive(patron);
@@ -93,10 +226,13 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const userPlan: ProductPlan = normalizePlanForCompression(patron.subscription_status);
   const currentLimites = getLimites(isPro ? 'pro' : (patron.subscription_status || 'essai'));
   const maxArticlesPlan = currentLimites.maxArticles;
-  const activeProducts = products.filter((p) => p.status !== 'deleted' && !p.is_deleted);
+  const activeProducts = useMemo(
+    () => products.filter((p) => p.status !== 'deleted' && !p.is_deleted),
+    [products]
+  );
   const [sharedProductCount, setSharedProductCount] = useState<number>(activeProducts.length);
 
-  React.useEffect(() => {
+  useEffect(() => {
     let mounted = true;
     getTotalProductsCountByPatron(patron)
       .then((cnt) => {
@@ -111,8 +247,13 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const currentTotalArticles = Math.max(activeProducts.length, sharedProductCount);
   const quotaPercent = Math.min(100, Math.round((currentTotalArticles / maxArticlesPlan) * 100));
 
-  // Chargement direct des produits depuis Supabase pour cette boutique
-  React.useEffect(() => {
+  // Chargement direct des produits depuis Supabase pour cette boutique (avec cache 15s anti-doublon)
+  useEffect(() => {
+    const lastFetched = stockFetchCache.get(patron.id) || 0;
+    if (Date.now() - lastFetched < 15000) {
+      return;
+    }
+
     async function loadFreshProductsFromSupabase() {
       try {
         const { data, error } = await supabase
@@ -122,7 +263,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
           .order('created_at', { ascending: false });
 
         if (!error && data) {
-          await db.produits.where('boutique_id').equals(patron.id).delete().catch(() => {});
+          stockFetchCache.set(patron.id, Date.now());
           const fresh = data
             .filter((p: any) => p.status !== 'deleted' && p.is_deleted !== true)
             .map((p: any) => ({
@@ -141,10 +282,21 @@ export const StockScreen: React.FC<StockScreenProps> = ({
               synced: true,
               created_at: p.created_at || new Date().toISOString(),
             }));
-          if (fresh.length > 0) {
-            await db.produits.bulkPut(fresh);
+
+          const hasChanged =
+            fresh.length !== activeProducts.length ||
+            fresh.some((f, idx) => {
+              const cur = activeProducts[idx];
+              return !cur || cur.id !== f.id || cur.stock_qte !== f.stock_qte || cur.prix_vente !== f.prix_vente || cur.nom !== f.nom;
+            });
+
+          if (hasChanged) {
+            await db.produits.where('boutique_id').equals(patron.id).delete().catch(() => {});
+            if (fresh.length > 0) {
+              await db.produits.bulkPut(fresh);
+            }
+            onRefresh();
           }
-          onRefresh();
         }
       } catch (err) {
         console.warn('[StockScreen] Erreur chargement Supabase:', err);
@@ -155,19 +307,50 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     }
   }, [patron.id]);
 
-  // Séparation stock bas et stock normal (produits actifs uniquement)
-  const stockBasProducts = activeProducts.filter((p) => {
-    const seuil = p.seuil_alerte ?? 5;
-    return p.stock_qte <= seuil;
-  });
+  // Séparation stock bas et stock normal mémoïsée (produits actifs uniquement)
+  const stockBasProducts = useMemo(
+    () =>
+      activeProducts.filter((p) => {
+        const seuil = p.seuil_alerte ?? 5;
+        return p.stock_qte <= seuil;
+      }),
+    [activeProducts]
+  );
 
-  const stockNormalProducts = activeProducts.filter((p) => {
-    const seuil = p.seuil_alerte ?? 5;
-    return p.stock_qte > seuil;
-  });
+  const stockNormalProducts = useMemo(
+    () =>
+      activeProducts.filter((p) => {
+        const seuil = p.seuil_alerte ?? 5;
+        return p.stock_qte > seuil;
+      }),
+    [activeProducts]
+  );
+
+  const displayedNormalProducts = useMemo(
+    () => stockNormalProducts.slice(0, visibleNormalCount),
+    [stockNormalProducts, visibleNormalCount]
+  );
+
+  useEffect(() => {
+    if (visibleNormalCount >= stockNormalProducts.length) return;
+    const node = loadMoreRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleNormalCount((prev) =>
+            Math.min(stockNormalProducts.length, prev + STOCK_PAGE_SIZE)
+          );
+        }
+      },
+      { rootMargin: '250px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visibleNormalCount, stockNormalProducts.length]);
 
   // Ouvrir la modal d'édition
-  const handleOpenEdit = (p: Produit) => {
+  const handleOpenEdit = useCallback((p: Produit) => {
     setEditingProduct(p);
     setEditNom(p.nom);
     setEditCategorie(p.categorie || 'Général');
@@ -188,7 +371,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       if (draft.seuil_alerte !== undefined) setEditSeuilAlerte(draft.seuil_alerte);
       if (draft.photo_url) setEditPhotoUrl(draft.photo_url);
     }
-  };
+  }, []);
 
   // Capture CAMÉRA in-app Capacitor pour l'édition de produit
   const handleCameraEditPhoto = async () => {
@@ -277,9 +460,10 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const handlePickNewPhoto = handleCameraNewPhoto;
 
   // Réajustement direct de la quantité depuis la carte (+/-)
-  const handleQuickAdjustQte = async (p: Produit, delta: number) => {
+  const handleQuickAdjustQte = useCallback(async (p: Produit, delta: number) => {
     const newQte = Math.max(0, p.stock_qte + delta);
     try {
+      stockFetchCache.delete(patron.id);
       await db.produits.update(p.id, { stock_qte: newQte });
       await queueSyncItem('produits', 'update', p.id, { stock_qte: newQte });
 
@@ -299,7 +483,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     } catch (err) {
       console.error('Erreur ajustement stock:', err);
     }
-  };
+  }, [patron.id, onRefresh]);
 
   // Enregistrer les modifications de l'article (Bouton Enregistrer bleu)
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -348,6 +532,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         clearFormState(`edit_product_${editingProduct.id}`);
       }
       setEditingProduct(null);
+      stockFetchCache.delete(patron.id);
       onRefresh();
     } catch (err) {
       console.error('Erreur update produit:', err);
@@ -374,6 +559,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       setFeedback(`Article "${productToDelete.nom}" supprimé du stock.`);
       setProductToDelete(null);
       setEditingProduct(null);
+      stockFetchCache.delete(patron.id);
       onRefresh();
     } catch (err) {
       console.error('Erreur suppression produit:', err);
@@ -485,6 +671,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       setNewPrixVente('');
       setNewStockQte('10');
       setNewPhotoUrl('');
+      stockFetchCache.delete(patron.id);
       onRefresh();
     } catch (err) {
       console.error('Erreur ajout produit:', err);
@@ -493,125 +680,16 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     }
   };
 
-  // Rendu d'une carte produit avec le bouton Modifier rouge #EF4444 et boutons +/-
-  const renderProductCard = (p: Produit, isBas: boolean) => {
-    const seuil = p.seuil_alerte ?? 5;
-    const marge = p.prix_vente - p.prix_achat;
-
-    return (
-      <div
-        key={p.id}
-        className={`bg-white rounded-3xl border-2 overflow-hidden shadow-sm hover:shadow-md transition flex flex-col justify-between ${
-          isBas
-            ? 'border-red-400 ring-2 ring-red-100'
-            : 'border-gray-200'
-        }`}
-      >
-        {/* Conteneur Image avec bouton Modifier rouge #EF4444 */}
-        <div className="relative w-full aspect-square bg-gray-100 overflow-hidden">
-          <img
-            src={p.photo_url || 'https://images.unsplash.com/photo-1578587018452-892bacefd3f2?auto=format&fit=crop&w=600&q=80'}
-            alt={p.nom}
-            className="w-full h-full object-cover"
-          />
-
-          {/* Badge statut stock en haut à gauche */}
-          <div className="absolute top-2 left-2 z-10">
-            {p.stock_qte <= 0 ? (
-              <span className="px-2.5 py-1 rounded-full bg-red-600 text-white font-black text-xs shadow">
-                RUPTURE
-              </span>
-            ) : isBas ? (
-              <span className="px-2.5 py-1 rounded-full bg-amber-500 text-white font-black text-xs shadow flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3" />
-                STOCK BAS ({p.stock_qte})
-              </span>
-            ) : (
-              <span className="px-2.5 py-1 rounded-full bg-emerald-600 text-white font-black text-xs shadow">
-                {p.stock_qte} en stock
-              </span>
-            )}
-          </div>
-
-          {/* CORRECTION 5 : BOUTON ROND ROUGE #EF4444 ANGLE HAUT DROIT AVEC ICÔNE CRAYON ✏️ */}
-          <button
-            type="button"
-            onClick={() => handleOpenEdit(p)}
-            style={{
-              position: 'absolute',
-              top: '8px',
-              right: '8px',
-              zIndex: 10,
-              width: '32px',
-              height: '32px',
-              borderRadius: '50%',
-              backgroundColor: '#EF4444',
-            }}
-            className="text-white flex items-center justify-center shadow-lg hover:bg-red-600 active:scale-90 transition cursor-pointer border-2 border-white"
-            title="Modifier l'article"
-          >
-            <Pencil className="w-4 h-4 stroke-[2.5]" />
-          </button>
-
-          {/* Prix de vente en bas de l'image */}
-          <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between pointer-events-none">
-            <span className="px-2.5 py-1 rounded-xl bg-black/75 backdrop-blur-sm text-white font-black text-sm">
-              {p.prix_vente.toLocaleString('fr-FR')} F
-            </span>
-            {p.categorie && (
-              <span className="px-2 py-0.5 rounded-lg bg-white/90 text-gray-800 font-bold text-[10px] uppercase">
-                {p.categorie}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Détails & Réajustement direct de quantité */}
-        <div className="p-3.5 space-y-2.5 flex-1 flex flex-col justify-between">
-          <div>
-            <h4 className="font-black text-base text-gray-900 line-clamp-1">
-              {p.nom}
-            </h4>
-            <div className="flex items-center justify-between text-xs font-bold text-gray-500 mt-0.5">
-              <span>Achat: {p.prix_achat.toLocaleString('fr-FR')} F</span>
-              <span className={marge >= 0 ? 'text-emerald-600' : 'text-red-500'}>
-                Marge: +{marge.toLocaleString('fr-FR')} F
-              </span>
-            </div>
-          </div>
-
-          {/* Réajustement direct +/- depuis la carte */}
-          <div className="flex items-center justify-between gap-1 w-full mt-2 px-1.5 py-1 bg-gray-50 rounded-lg min-w-0">
-            <span className="text-[10px] sm:text-xs font-bold text-gray-500 uppercase truncate">
-              <span className="hidden sm:inline">QUANTITÉ :</span>
-              <span className="sm:hidden">QTÉ:</span>
-            </span>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => handleQuickAdjustQte(p, -1)}
-                className="w-7 h-7 flex items-center justify-center bg-white border border-gray-300 rounded-full font-black text-sm active:scale-90 transition cursor-pointer hover:bg-gray-100"
-                title="Diminuer d'une unité (-1)"
-              >
-                −
-              </button>
-              <span className={`w-5 text-center font-black text-sm ${isBas ? 'text-red-600' : 'text-gray-900'}`}>
-                {p.stock_qte}
-              </span>
-              <button
-                type="button"
-                onClick={() => handleQuickAdjustQte(p, 1)}
-                className="w-7 h-7 flex items-center justify-center bg-white border border-gray-300 rounded-full font-black text-sm active:scale-90 transition cursor-pointer hover:bg-gray-100"
-                title="Augmenter d'une unité (+1)"
-              >
-                +
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  };
+  // Rendu d'une carte produit mémoïsée
+  const renderProductCard = (p: Produit, isBas: boolean) => (
+    <StockProductCard
+      key={p.id}
+      p={p}
+      isBas={isBas}
+      onEdit={handleOpenEdit}
+      onAdjustQte={handleQuickAdjustQte}
+    />
+  );
 
   return (
     <div className="space-y-6 pb-28 select-none relative pt-2">
@@ -793,9 +871,26 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-4">
-                {stockNormalProducts.map((p) => renderProductCard(p, false))}
-              </div>
+              <>
+                <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-4">
+                  {displayedNormalProducts.map((p) => renderProductCard(p, false))}
+                </div>
+                {visibleNormalCount < stockNormalProducts.length && (
+                  <div ref={loadMoreRef} className="pt-2 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisibleNormalCount((prev) =>
+                          Math.min(stockNormalProducts.length, prev + STOCK_PAGE_SIZE)
+                        )
+                      }
+                      className="px-5 py-2.5 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-800 font-black text-xs sm:text-sm border border-gray-200 transition cursor-pointer"
+                    >
+                      Afficher plus ({stockNormalProducts.length - visibleNormalCount} restant(s))
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </>
