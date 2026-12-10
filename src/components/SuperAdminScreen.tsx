@@ -698,7 +698,7 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'boutiques' },
         (payload) => {
-          console.log('[REALTIME] Nouvelle boutique insérée:', payload.new);
+          console.log('[REALTIME] Nouvelle boutique insérée:', payload.new?.id);
           if (payload.new) {
             const newRow = formatBoutiqueRow(payload.new);
             setBoutiques((prev) => {
@@ -713,7 +713,7 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'profiles' },
         (payload) => {
-          console.log('[REALTIME] Nouveau profile inséré:', payload.new);
+          console.log('[REALTIME] Nouveau profile inséré:', payload.new?.id);
           loadBoutiques();
         }
       )
@@ -721,7 +721,7 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'boutiques' },
         (payload) => {
-          console.log('[REALTIME] Boutique mise à jour:', payload.new);
+          console.log('[REALTIME] Boutique mise à jour:', payload.new?.id);
           if (payload.new) {
             const updatedRow = formatBoutiqueRow(payload.new);
             setBoutiques((prev) =>
@@ -734,7 +734,7 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         'postgres_changes',
         { event: 'DELETE', schema: 'public', table: 'boutiques' },
         (payload) => {
-          console.log('[REALTIME] Boutique supprimée:', payload.old);
+          console.log('[REALTIME] Boutique supprimée:', payload.old?.id);
           if (payload.old?.id) {
             setBoutiques((prev) => prev.filter((b) => b.id !== payload.old.id));
           }

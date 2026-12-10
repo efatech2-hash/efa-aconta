@@ -1,16 +1,62 @@
+import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = (process.env.VITE_SUPABASE_URL || 'https://ebqhujxkliutkkhgsekd.supabase.co').trim();
-const supabaseKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-const supabase = createClient(supabaseUrl, supabaseKey);
+function getSupabaseAdminClient() {
+  const supabaseUrl = (process.env.VITE_SUPABASE_URL || 'https://ebqhujxkliutkkhgsekd.supabase.co').trim();
+  const supabaseKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+  if (!supabaseKey) return null;
+  return createClient(supabaseUrl, supabaseKey);
+}
+
+function resolveAdminJwtSecret(): string {
+  const configured = (process.env.JWT_SECRET || '').trim();
+  if (configured) return configured;
+  const adminEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim();
+  const adminPassword = (process.env.SUPER_ADMIN_PASSWORD || '').trim();
+  if (!adminEmail || !adminPassword) return '';
+  return crypto.createHmac('sha256', adminPassword).update(`efa_admin_jwt:${adminEmail}`).digest('hex');
+}
+
+function verifyAdminRequest(req: any): boolean {
+  const authHeader = typeof req.headers?.authorization === 'string' ? req.headers.authorization : '';
+  const xAdminToken = typeof req.headers?.['x-admin-token'] === 'string' ? req.headers['x-admin-token'] : '';
+  const token = (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : xAdminToken).trim();
+  const secret = resolveAdminJwtSecret();
+  if (!token || !secret) return false;
+  try {
+    const decoded: any = jwt.verify(token, secret);
+    return Boolean(decoded && decoded.role === 'super_admin');
+  } catch {
+    return false;
+  }
+}
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = typeof req.headers?.origin === 'string' ? req.headers.origin : '';
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
+
+  if (!verifyAdminRequest(req)) {
+    return res.status(401).json({ success: false, error: 'Accès refusé : authentification Super Admin requise' });
+  }
+
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    return res.status(500).json({ success: false, error: 'Configuration base de données manquante' });
+  }
 
   try {
     const { data: boutiquesData, error } = await supabase
@@ -19,8 +65,8 @@ export default async function handler(req: any, res: any) {
       .order('created_at', { ascending: false });
 
     if (error) {
-      console.error('[API Boutiques] Erreur Supabase:', error);
-      return res.status(500).json({ success: false, error: error.message });
+      console.error('[API Boutiques] Erreur Supabase:', error.message);
+      return res.status(500).json({ success: false, error: 'Erreur lors du chargement des boutiques' });
     }
 
     const boutiques = (boutiquesData || []).map((b: any) => ({
@@ -54,7 +100,8 @@ export default async function handler(req: any, res: any) {
       stats: { total_boutiques, actives, expirees, revenu_total },
       boutiques,
     });
-  } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message });
+  } catch {
+    return res.status(500).json({ success: false, error: 'Erreur serveur interne' });
   }
 }
+

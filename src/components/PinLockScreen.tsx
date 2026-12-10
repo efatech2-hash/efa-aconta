@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Lock, Shield, User, Delete, Check, AlertCircle, ArrowRight, RefreshCw, KeyRound } from 'lucide-react';
 import type { Patron, Employe, CurrentUser } from '../lib/types';
-import { verifyPin } from '../lib/security';
+import { verifyPin, checkBruteForceStatus, registerFailedAttempt, resetFailedAttempts } from '../lib/security';
 import { speakFrench } from '../lib/speech';
 import { supabase } from '../lib/supabase';
 import { db } from '../lib/db';
@@ -78,6 +78,15 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
   const [isSwitching, setIsSwitching] = useState(false);
+  const [bruteForceInfo, setBruteForceInfo] = useState(() => checkBruteForceStatus());
+
+  useEffect(() => {
+    if (!bruteForceInfo.isLocked) return;
+    const timer = setInterval(() => {
+      setBruteForceInfo(checkBruteForceStatus());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [bruteForceInfo.isLocked]);
 
   // Garder la photo et le nom à jour dès que Supabase recharge patron / employés
   useEffect(() => {
@@ -121,6 +130,14 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   const verifyEnteredPin = useCallback(
     async (pinToVerify: string) => {
       if (pinToVerify.length !== 4) return;
+      const bfStatus = checkBruteForceStatus();
+      setBruteForceInfo(bfStatus);
+      if (bfStatus.isLocked) {
+        const mins = Math.ceil(bfStatus.remainingSeconds / 60);
+        setErrorMsg(`Trop d'essais incorrects. Réessaie dans ${mins} min.`);
+        setEnteredPin('');
+        return;
+      }
       setIsVerifying(true);
       setErrorMsg(null);
 
@@ -197,6 +214,8 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
         }
 
         if (isMatch) {
+          resetFailedAttempts();
+          setBruteForceInfo(checkBruteForceStatus());
           localStorage.setItem('efa_aconta_locked', 'false');
           const unlockedUser: CurrentUser = {
             id: selectedUser.id,
@@ -231,12 +250,19 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 
           onUnlock(unlockedUser);
         } else {
+          const bfUpdate = registerFailedAttempt();
+          setBruteForceInfo(bfUpdate);
           try {
             if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
               navigator.vibrate(200);
             }
           } catch {}
-          setErrorMsg('Code PIN incorrect. Réessaie !');
+          if (bfUpdate.isLocked) {
+            setErrorMsg('5 erreurs ! Caisse bloquée pendant 15 minutes.');
+            speakFrench('Trop de codes incorrects. Caisse bloquée 15 minutes.');
+          } else {
+            setErrorMsg(`Code PIN incorrect. Plus que ${bfUpdate.attemptsLeft} essai(s) !`);
+          }
           setEnteredPin('');
         }
       } catch (err) {
@@ -273,7 +299,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   }, [enteredPin, isVerifying, verifyEnteredPin]);
 
   const handleDigitPress = (digit: string) => {
-    if (isVerifying) return;
+    if (isVerifying || bruteForceInfo.isLocked) return;
     if (enteredPin.length < 4) {
       const next = enteredPin + digit;
       setEnteredPin(next);

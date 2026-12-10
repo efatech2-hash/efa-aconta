@@ -241,18 +241,41 @@ export const BACKEND_PLANS: Record<string, PlanConfig> = {
 // Mémoire cache des appareils connectés
 const activeDevicesMap = new Map<string, Set<string>>();
 
+function normalizeBackendPlan(rawPlan?: string | null): 'trial' | 'free' | 'populaire' | 'pro' | 'expired' {
+  const s = (rawPlan || '').toLowerCase().trim();
+  if (s === 'expired') return 'expired';
+  if (s.includes('populaire') || s.includes('16500') || s.includes('prolonge')) return 'populaire';
+  if (s === 'pro' || s.startsWith('pro_') || (s.includes('pro') && !s.includes('prolonge'))) return 'pro';
+  if (s === 'free') return 'free';
+  return 'trial';
+}
+
 // Helper pour récupérer le statut d'abonnement actif d'un patron
 async function getPatronSubscription(patronId: string) {
   try {
-    const { data: patron } = await supabase
-      .from('patrons')
-      .select('subscription_status, current_plan, subscription_end_date, trial_end_date')
-      .eq('id', patronId)
-      .maybeSingle();
+    const [{ data: patron }, { data: boutique }] = await Promise.all([
+      supabase
+        .from('patrons')
+        .select('subscription_status, current_plan, plan, forfait, subscription_end_date, trial_end_date, fin_abonnement')
+        .eq('id', patronId)
+        .maybeSingle(),
+      supabase
+        .from('boutiques')
+        .select('plan, subscription_end_date, subscription_end')
+        .eq('id', patronId)
+        .maybeSingle(),
+    ]);
 
-    if (patron) {
-      let plan = patron.current_plan || patron.subscription_status || 'trial';
-      const endDate = patron.subscription_end_date || patron.trial_end_date;
+    if (patron || boutique) {
+      let plan = normalizeBackendPlan(
+        boutique?.plan || patron?.plan || patron?.forfait || patron?.current_plan || patron?.subscription_status
+      );
+      const endDate =
+        boutique?.subscription_end_date ||
+        boutique?.subscription_end ||
+        patron?.subscription_end_date ||
+        patron?.fin_abonnement ||
+        patron?.trial_end_date;
       if (endDate && new Date(endDate) < new Date() && plan !== 'free') {
         plan = 'expired';
       }
@@ -382,7 +405,7 @@ export function checkSubscription(
 
 // Vérification dynamique pour le frontend
 app.post('/api/subscriptions/check', async (req: Request, res: Response) => {
-  const { patron_id, action, feature, current_count } = req.body;
+  const { patron_id, action, feature, current_count } = req.body || {};
   if (!patron_id) {
     return res.json({ allowed: true });
   }
@@ -390,29 +413,52 @@ app.post('/api/subscriptions/check', async (req: Request, res: Response) => {
   const { plan, config } = await getPatronSubscription(patron_id);
 
   if (action === 'create_article') {
-    const isAllowed = (current_count || 0) < config.maxArticles;
+    let realCount = Math.max(0, Number(current_count) || 0);
+    try {
+      const { count, error } = await supabase
+        .from('produits')
+        .select('*', { count: 'exact', head: true })
+        .eq('patron_id', patron_id)
+        .neq('status', 'deleted');
+      if (!error && typeof count === 'number') {
+        realCount = Math.max(realCount, count);
+      }
+    } catch {}
+    const isAllowed = plan !== 'expired' && realCount < config.maxArticles;
     return res.json({
       allowed: isAllowed,
       plan,
       limit: config.maxArticles,
-      current: current_count || 0,
+      current: realCount,
       message: isAllowed ? 'OK' : `Limite de ${config.maxArticles} articles atteinte. Passez à Pro pour 300 articles.`,
     });
   }
 
   if (action === 'create_vendeur') {
-    const isAllowed = (current_count || 0) < config.maxEmployes;
+    let realCount = Math.max(0, Number(current_count) || 0);
+    try {
+      const { count, error } = await supabase
+        .from('employes')
+        .select('*', { count: 'exact', head: true })
+        .eq('patron_id', patron_id)
+        .neq('status', 'deleted');
+      if (!error && typeof count === 'number') {
+        realCount = Math.max(realCount, count);
+      }
+    } catch {}
+    const isAllowed = plan !== 'expired' && realCount < config.maxEmployes;
     return res.json({
       allowed: isAllowed,
       plan,
       limit: config.maxEmployes,
-      current: current_count || 0,
+      current: realCount,
       message: isAllowed ? 'OK' : `Limite de ${config.maxEmployes} vendeurs PIN atteinte. Passez à Pro pour 10 vendeurs.`,
     });
   }
 
   if (action === 'login_device') {
-    const isAllowed = (current_count || 0) < config.maxAppareils;
+    const safeCount = Math.max(0, Number(current_count) || 0);
+    const isAllowed = plan !== 'expired' && safeCount < config.maxAppareils;
     return res.json({
       allowed: isAllowed,
       plan,
@@ -532,9 +578,31 @@ app.post('/api/boutiques', checkSubscription('create_boutique'), async (req: Req
 });
 
 // ==============================================================================
-// 4. WEBHOOK PAIEMENT AUTO (INSTANT UNLOCK)
+// 4. WEBHOOK PAIEMENT AUTO (AUTHENTIFIÉ PAR SECRET SERVEUR)
 // ==============================================================================
 app.post('/api/webhooks/paiement', async (req: Request, res: Response) => {
+  const expectedWebhookSecret = (process.env.PAYMENT_WEBHOOK_SECRET || '').trim();
+  if (!expectedWebhookSecret) {
+    console.error('[SECURITY ALERT] PAYMENT_WEBHOOK_SECRET non configuré.');
+    return res.status(503).json({
+      error: 'WEBHOOK_NOT_CONFIGURED',
+      message: 'Service webhook paiement non configuré.',
+    });
+  }
+
+  const authHeader = typeof req.headers['authorization'] === 'string' ? req.headers['authorization'] : '';
+  const providedSecret = (
+    (req.headers['x-webhook-secret'] as string) ||
+    (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '')
+  ).trim();
+
+  if (!safeStringCompare(providedSecret, expectedWebhookSecret)) {
+    return res.status(401).json({
+      error: 'UNAUTHORIZED_WEBHOOK',
+      message: 'Signature webhook invalide ou manquante.',
+    });
+  }
+
   const {
     patron_id,
     plan,
@@ -542,12 +610,19 @@ app.post('/api/webhooks/paiement', async (req: Request, res: Response) => {
     transaction_id,
     montant,
     moyen_paiement = 'Mobile Money',
-  } = req.body;
+  } = req.body || {};
 
-  if (!patron_id || !plan || (plan !== 'populaire' && plan !== 'pro')) {
+  if (!patron_id || typeof patron_id !== 'string' || !plan || (plan !== 'populaire' && plan !== 'pro')) {
     return res.status(400).json({
       error: 'INVALID_PAYLOAD',
       message: 'patron_id et plan (populaire ou pro) requis.',
+    });
+  }
+
+  if (montant !== undefined && (typeof montant !== 'number' || !Number.isFinite(montant) || montant < 0)) {
+    return res.status(400).json({
+      error: 'INVALID_AMOUNT',
+      message: 'Montant de paiement invalide.',
     });
   }
 

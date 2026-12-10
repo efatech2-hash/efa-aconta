@@ -408,7 +408,10 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     const clientNomSnapshot = clientNom.trim();
     const ticketId = generatePrefixedId('tck');
     const nowIso = new Date().toISOString();
-    const parsedReste = creditMode ? parseInt(resteAPayer, 10) || totalSnapshot : 0;
+    const rawParsedReste = parseInt(resteAPayer, 10);
+    const parsedReste = creditMode
+      ? Math.min(totalSnapshot, Math.max(0, isNaN(rawParsedReste) || rawParsedReste <= 0 ? totalSnapshot : rawParsedReste))
+      : 0;
 
     // RÈGLE 1 & 3 : patron_id = patron principal (Boutique 1), boutique_id = boutique active (btq_... ou btq_sub_...)
     const activeBoutiqueId = getActiveBoutiqueId(patron);

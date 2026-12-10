@@ -306,20 +306,9 @@ export async function createBoutique({
     const nowIso = now.toISOString();
     const trialEndIso = trialEnd.toISOString();
 
-    console.log('[DeviceAuth CREATE] Inserting new boutique into BOTH boutiques & profiles:', {
+    console.log('[DeviceAuth CREATE] Creating boutique:', {
       id: boutiqueId,
       nom_boutique: nomBoutique.trim(),
-      proprietaire: nomPatron.trim() || 'Patron',
-      patron_id: boutiqueId,
-      genre: finalGenre,
-      telephone: finalTelephone,
-      whatsapp_number: finalWhatsapp,
-      whatsapp: finalWhatsapp,
-      referral_code: referralCode,
-      referred_by_code: cleanReferredBy,
-      referred_by: cleanReferredBy,
-      subscription_end_date: trialEndIso,
-      subscription_end: trialEndIso,
     });
 
     // 1. Enregistrement central OBLIGATOIRE direct dans Supabase table "boutiques"
@@ -511,15 +500,18 @@ export async function createBoutique({
 
         if (!parrainId) {
           try {
-            const { data: parrainBtq } = await supabase
-              .from('boutiques')
-              .select('id, proprietaire, nom_boutique, patron_id')
-              .or(`referral_code.eq.${cleanReferredBy},code_parrainage.eq.${cleanReferredBy}`)
-              .limit(1)
-              .maybeSingle();
-            if (parrainBtq) {
-              parrainId = parrainBtq.patron_id || parrainBtq.id;
-              parrainNom = parrainBtq.proprietaire || parrainBtq.nom_boutique || 'Parrain EFA';
+            const safeRefFilter = cleanReferredBy.replace(/[,()\\'";]/g, '').trim();
+            if (safeRefFilter) {
+              const { data: parrainBtq } = await supabase
+                .from('boutiques')
+                .select('id, proprietaire, nom_boutique, patron_id')
+                .or(`referral_code.eq.${safeRefFilter},code_parrainage.eq.${safeRefFilter}`)
+                .limit(1)
+                .maybeSingle();
+              if (parrainBtq) {
+                parrainId = parrainBtq.patron_id || parrainBtq.id;
+                parrainNom = parrainBtq.proprietaire || parrainBtq.nom_boutique || 'Parrain EFA';
+              }
             }
           } catch {}
         }
@@ -649,13 +641,16 @@ export async function loginBoutique({
     let boutique: EfaBoutiqueRecord | null = null;
 
     // 1. Recherche dans table centrale Supabase "boutiques" en priorité
+    const safeSearchTerm = nomOrSlug.trim().replace(/[,()\\'";]/g, '');
     try {
-      const { data: centralBtq } = await supabase
-        .from('boutiques')
-        .select('*')
-        .or(`id.eq.${nomOrSlug.trim()},nom_boutique.ilike.%${nomOrSlug.trim()}%,nom.ilike.%${nomOrSlug.trim()}%,proprietaire.ilike.%${nomOrSlug.trim()}%,telephone.eq.${nomOrSlug.trim()}`)
-        .limit(1)
-        .maybeSingle();
+      const { data: centralBtq } = safeSearchTerm
+        ? await supabase
+            .from('boutiques')
+            .select('*')
+            .or(`id.eq.${safeSearchTerm},nom_boutique.ilike.%${safeSearchTerm}%,nom.ilike.%${safeSearchTerm}%,proprietaire.ilike.%${safeSearchTerm}%,telephone.eq.${safeSearchTerm}`)
+            .limit(1)
+            .maybeSingle()
+        : { data: null };
 
       if (centralBtq) {
         let remotePatMeta: any = null;
@@ -716,20 +711,24 @@ export async function loginBoutique({
     // 2. Fallback recherche dans table patrons Supabase
     if (!boutique) {
       try {
-        const { data: remotePatron } = await supabase
-          .from('patrons')
-          .select('*')
-          .or(`id.eq.${nomOrSlug.trim()},nom_boutique.ilike.%${nomOrSlug.trim()}%,nom.ilike.%${nomOrSlug.trim()}%,telephone.eq.${nomOrSlug.trim()}`)
-          .limit(1)
-          .maybeSingle();
+        const { data: remotePatron } = safeSearchTerm
+          ? await supabase
+              .from('patrons')
+              .select('*')
+              .or(`id.eq.${safeSearchTerm},nom_boutique.ilike.%${safeSearchTerm}%,nom.ilike.%${safeSearchTerm}%,telephone.eq.${safeSearchTerm}`)
+              .limit(1)
+              .maybeSingle()
+          : { data: null };
 
         if (remotePatron) {
           let bInfo: any = null;
           try {
+            const safePatronId = String(remotePatron.id || '').replace(/[,()\\'";]/g, '');
+            const safeTel = String(remotePatron.telephone || '').replace(/[,()\\'";]/g, '');
             const { data: bReal } = await supabase
               .from('boutiques')
               .select('*')
-              .or(`id.eq.${remotePatron.id}${remotePatron.telephone ? `,telephone.eq.${remotePatron.telephone}` : ''}`)
+              .or(`id.eq.${safePatronId}${safeTel ? `,telephone.eq.${safeTel}` : ''}`)
               .limit(1)
               .maybeSingle();
             bInfo = bReal;

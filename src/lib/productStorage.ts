@@ -12,6 +12,14 @@
 import { supabase } from './supabase';
 import { db } from './db';
 import { compressProductImage, type ProductPlan, normalizePlanForCompression } from './productCompressor';
+import { validateImageFile } from './security';
+
+function sanitizeStorageSegment(segment: string): string {
+  const cleaned = String(segment || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || 'boutique_default';
+}
 
 export const PRODUCT_STORAGE_BUCKET = 'efa-photos';
 export const PROFILE_PHOTOS_BUCKET = 'efa-photos';
@@ -176,20 +184,30 @@ export async function uploadProductImage(
     fileToUpload = imageSource;
   }
 
-  // 1. Compression WebP
-  let finalFile: File | Blob;
-  try {
-    const rawFile = fileToUpload instanceof File
-      ? fileToUpload
-      : new File([fileToUpload], `prod-${Date.now()}.jpg`, { type: fileToUpload.type || 'image/jpeg' });
-    finalFile = await compressProductImage(rawFile, plan);
-  } catch (compErr) {
-    console.warn('[ProductStorage] Compression WebP échouée, utilisation du fichier original:', compErr);
-    finalFile = fileToUpload;
+  // 1. Validation stricte du fichier + Compression WebP
+  const rawFile = fileToUpload instanceof File
+    ? fileToUpload
+    : new File([fileToUpload], `prod-${Date.now()}.${fileToUpload.type === 'image/png' ? 'png' : fileToUpload.type === 'image/webp' ? 'webp' : 'jpg'}`, {
+        type: fileToUpload.type || 'image/jpeg',
+      });
+  if (typeof rawFile.slice === 'function') {
+    const validation = await validateImageFile(rawFile);
+    if (!validation.valid) {
+      throw new Error(validation.error || 'Format image invalide');
+    }
   }
 
-  // 2. Chemin strict demandé : `${boutiqueId}/prod-${Date.now()}.webp`
-  const filePath = `${boutiqueId}/prod-${Date.now()}.webp`;
+  let finalFile: File | Blob;
+  try {
+    finalFile = await compressProductImage(rawFile, plan);
+  } catch (compErr) {
+    console.warn('[ProductStorage] Compression WebP échouée, utilisation du fichier validé original:', compErr);
+    finalFile = rawFile;
+  }
+
+  // 2. Chemin sécurisé anti-traversal : `${safeBoutiqueId}/prod-${Date.now()}.webp`
+  const safeBoutiqueId = sanitizeStorageSegment(boutiqueId);
+  const filePath = `${safeBoutiqueId}/prod-${Date.now()}.webp`;
 
   // 3. D'ABORD uploader le vrai fichier dans le bucket 'efa-photos'
   let uploadRes = await supabase.storage
@@ -297,20 +315,28 @@ export async function uploadProfilePhoto(
     let finalFile: File | Blob = rawBlob;
     let contentType = rawBlob.type || 'image/jpeg';
     let ext = contentType.includes('png') ? 'png' : contentType.includes('webp') ? 'webp' : 'jpg';
+    const rawFile =
+      rawBlob instanceof File
+        ? rawBlob
+        : new File([rawBlob], `${kind}-${Date.now()}.${ext}`, { type: contentType });
+
+    if (typeof rawFile.slice === 'function') {
+      const validation = await validateImageFile(rawFile);
+      if (!validation.valid) {
+        throw new Error(validation.error || 'Format image profil invalide');
+      }
+    }
 
     try {
-      const rawFile =
-        rawBlob instanceof File
-          ? rawBlob
-          : new File([rawBlob], `${kind}-${Date.now()}.${ext}`, { type: contentType });
       finalFile = await compressProductImage(rawFile, 'pro');
       contentType = 'image/webp';
       ext = 'webp';
     } catch (compErr) {
-      console.warn('[ProfilePhoto] Compression WebP ignorée, envoi original:', compErr);
+      console.warn('[ProfilePhoto] Compression WebP ignorée, envoi original validé:', compErr);
     }
 
-    const filePath = `${entityId}/${kind}-${Date.now()}.${ext}`;
+    const safeEntityId = sanitizeStorageSegment(entityId);
+    const filePath = `${safeEntityId}/${kind}-${Date.now()}.${ext}`;
 
     let uploadRes = await supabase.storage
       .from(PROFILE_PHOTOS_BUCKET)
