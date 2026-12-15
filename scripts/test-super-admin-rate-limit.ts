@@ -1,15 +1,18 @@
 /**
- * TESTS RATE LIMIT + ANTI BRUTE FORCE LOGIN SUPER ADMIN (TESTS 1 À 6)
+ * TESTS RATE LIMIT + ANTI BRUTE FORCE LOGIN SUPER ADMIN (CAS 1, CAS 2 & ROBUSTESSE)
  */
+import fs from 'fs';
+import path from 'path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import handler from '../api/admin/login';
+import handler, { clearMemoryAdminLoginAttempts } from '../api/admin/login';
 import {
   clearMemorySuperAdminAttempts,
   createMemoryAttemptStore,
   checkSuperAdminLockStatus,
   recordSuperAdminFailedAttempt,
   resetSuperAdminAttempts,
+  extractClientIp,
   type SuperAdminAttemptRow,
 } from '../src/lib/superAdminRateLimit';
 import { verifyUserPinForBoutique } from '../src/lib/security';
@@ -47,8 +50,12 @@ function createMockRes() {
 
 async function runTests() {
   console.log('\n======================================================');
-  console.log('🔐 TEST RATE LIMIT SUPER ADMIN (3 ESSAIS -> 5 MIN)');
+  console.log('🔐 TEST RATE LIMIT SUPER ADMIN (CAS 1, CAS 2 & ROBUSTESSE)');
   console.log('======================================================\n');
+
+  // 0. Vérifier que api/admin/login.ts n'a AUCUN import relatif fragile (ESM Vercel)
+  const loginApiSource = fs.readFileSync(path.join(process.cwd(), 'api/admin/login.ts'), 'utf8');
+  assert(!/from\s+['"]\.\.?\//.test(loginApiSource), 'api/admin/login.ts est 100% autonome (aucun import relatif ESM fragile)');
 
   process.env.SUPER_ADMIN_EMAIL = 'admin@efa-test.com';
   process.env.SUPER_ADMIN_PASSWORD = 'CorrectSuperSecret!99';
@@ -57,8 +64,9 @@ async function runTests() {
   delete process.env.SUPABASE_ANON_KEY;
   delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-  // TEST 5 : Bon mot de passe du 1er coup -> entrée normale
-  console.log('--- TEST 5 : Bon mot de passe du 1er coup ---');
+  // CAS 1 : Bon email + bon mot de passe = connexion réussie (y compris majuscules + IP null/undefined)
+  console.log('--- CAS 1 : Bon email + bon mot de passe = connexion réussie ---');
+  clearMemoryAdminLoginAttempts();
   clearMemorySuperAdminAttempts();
   {
     const res = createMockRes();
@@ -71,20 +79,47 @@ async function runTests() {
       res
     );
     const out = res.getResult();
-    assert(out.statusCode === 200 && out.body?.success === true && Boolean(out.body?.token), 'Connexion réussie du 1er coup avec bon mot de passe');
+    assert(out.statusCode === 200 && out.body?.success === true && Boolean(out.body?.token), 'Cas 1a : Connexion réussie du 1er coup');
+
+    // Majuscules + espaces + aucune IP (ip_address null/undefined)
+    const resUpperNoIp = createMockRes();
+    await handler(
+      {
+        method: 'POST',
+        headers: {},
+        body: { email: '  ADMIN@EFA-TEST.COM ', password: 'CorrectSuperSecret!99' },
+      },
+      resUpperNoIp
+    );
+    const outUpper = resUpperNoIp.getResult();
+    assert(
+      outUpper.statusCode === 200 && outUpper.body?.success === true && Boolean(outUpper.body?.token),
+      'Cas 1b : Email en majuscules normalisé + ip_address absente gérée sans erreur'
+    );
+
+    // Email vide -> HTTP 400 propre
+    const resEmpty = createMockRes();
+    await handler(
+      {
+        method: 'POST',
+        headers: {},
+        body: { email: '   ', password: 'CorrectSuperSecret!99' },
+      },
+      resEmpty
+    );
+    assert(resEmpty.getResult().statusCode === 400, 'Cas 1c : Email vide retourne 400 sans planter');
   }
 
-  // TESTS 1, 2, 3 : 1er faux -> 2 restants, 2e faux -> 1 restant, 3e faux -> bloqué 5 min même avec bon mdp
-  console.log('\n--- TESTS 1, 2, 3 : 3 tentatives fausses puis blocage 5 min ---');
-  clearMemorySuperAdminAttempts();
+  // CAS 2 : Mauvais mot de passe 3 fois -> blocage 5 min, même avec bon mdp
+  console.log('\n--- CAS 2 : Mauvais mot de passe 3 fois -> blocage 5 min ---');
+  clearMemoryAdminLoginAttempts();
   {
-    // Test 1
     const r1 = createMockRes();
     await handler(
       {
         method: 'POST',
         headers: { 'x-forwarded-for': '203.0.113.5' },
-        body: { email: 'admin@efa-test.com', password: 'wrong1' },
+        body: { email: 'ADMIN@efa-test.com', password: 'wrong1' },
       },
       r1
     );
@@ -93,10 +128,9 @@ async function runTests() {
       o1.statusCode === 401 &&
         o1.body?.attemptsLeft === 2 &&
         String(o1.body?.error).includes('Il vous reste 2 tentatives'),
-      'Test 1 : 1er faux -> "Il vous reste 2 tentatives"'
+      'Cas 2a : 1er faux -> "Il vous reste 2 tentatives"'
     );
 
-    // Test 2
     const r2 = createMockRes();
     await handler(
       {
@@ -111,10 +145,9 @@ async function runTests() {
       o2.statusCode === 401 &&
         o2.body?.attemptsLeft === 1 &&
         String(o2.body?.error).includes('Il vous reste 1 tentative'),
-      'Test 2 : 2ème faux -> "Il vous reste 1 tentative"'
+      'Cas 2b : 2ème faux -> "Il vous reste 1 tentative"'
     );
 
-    // Test 3a (3ème faux -> blocage)
     const r3 = createMockRes();
     await handler(
       {
@@ -129,10 +162,9 @@ async function runTests() {
       o3.statusCode === 429 &&
         o3.body?.locked === true &&
         String(o3.body?.error).includes('Trop de tentatives, réessayez dans 5 minutes'),
-      'Test 3a : 3ème faux -> bloqué 5 minutes (HTTP 429)'
+      'Cas 2c : 3ème faux -> bloqué 5 minutes (HTTP 429)'
     );
 
-    // Test 3b (même avec BON mot de passe juste après -> refusé sans valider)
     const r3b = createMockRes();
     await handler(
       {
@@ -148,50 +180,72 @@ async function runTests() {
         o3b.body?.locked === true &&
         !o3b.body?.token &&
         String(o3b.body?.error).includes('Il reste'),
-      'Test 3b : bloqué pendant 5 min, même le bon mot de passe est refusé'
+      'Cas 2d : pendant le blocage 5 min, même le bon mot de passe est refusé'
     );
   }
 
-  // TEST 4 : Après 5 min, le vrai admin peut se reconnecter et réinitialiser attempts/locked_until
-  console.log('\n--- TEST 4 : Déblocage automatique après 5 min & déblocage IP/email ---');
+  // CAS 2 (suite) : Déblocage après 5 min + IPv6 + IP null/undefined
+  console.log('\n--- CAS 2 (suite) : Déblocage après 5 min & robustesse IP null/IPv6 ---');
   {
     const rows: SuperAdminAttemptRow[] = [];
     const store = createMemoryAttemptStore(rows);
     const t0 = Date.now();
 
-    const f1 = await recordSuperAdminFailedAttempt('admin@efa-test.com', '198.51.100.7', { store, nowMs: t0 });
-    assert(!f1.locked && f1.attempts === 1 && f1.attemptsLeft === 2, 'Tentative 1 enregistrée (attempts=1)');
+    assert(extractClientIp(null) === 'unknown', 'extractClientIp(null) ne plante pas');
+    const nullIpCheck = await checkSuperAdminLockStatus('ADMIN@EFA-TEST.COM', null, { store, nowMs: t0 });
+    assert(!nullIpCheck.locked, 'checkSuperAdminLockStatus avec ip_address=null ne plante pas');
 
-    // Robot change d'email sur la même IP !
-    const f2 = await recordSuperAdminFailedAttempt('bot-other@spam.com', '198.51.100.7', { store, nowMs: t0 + 1000 });
-    assert(!f2.locked && f2.attempts === 2 && f2.attemptsLeft === 1, 'Tentative 2 même IP autre email comptabilisée (attempts=2)');
+    const f1 = await recordSuperAdminFailedAttempt('ADMIN@EFA-TEST.COM', '2001:db8::1', { store, nowMs: t0 });
+    assert(!f1.locked && f1.attempts === 1 && f1.attemptsLeft === 2, 'Tentative 1 IPv6 enregistrée en minuscule');
 
-    const f3 = await recordSuperAdminFailedAttempt('bot-third@spam.com', '198.51.100.7', { store, nowMs: t0 + 2000 });
-    assert(f3.locked && f3.attempts === 0, 'Tentative 3 même IP -> verrouillée 5 min et attempts remis à 0');
+    const f2 = await recordSuperAdminFailedAttempt('bot-other@spam.com', '2001:db8::1', { store, nowMs: t0 + 1000 });
+    assert(!f2.locked && f2.attempts === 2 && f2.attemptsLeft === 1, 'Tentative 2 même IP autre email comptabilisée');
 
-    // Encore bloqué à +4m50s
-    const duringLock = await checkSuperAdminLockStatus('admin@efa-test.com', '198.51.100.7', {
+    const f3 = await recordSuperAdminFailedAttempt('bot-third@spam.com', '2001:db8::1', { store, nowMs: t0 + 2000 });
+    assert(f3.locked && f3.attempts === 0, 'Tentative 3 même IP -> verrouillée 5 min');
+
+    const duringLock = await checkSuperAdminLockStatus('admin@efa-test.com', '2001:db8::1', {
       store,
       nowMs: t0 + 2000 + 290_000,
     });
-    assert(duringLock.locked && duringLock.remainingMinutes === 1, 'Toujours bloqué à 4m50s ("Il reste 1 min")');
+    assert(duringLock.locked && duringLock.remainingMinutes === 1, 'Toujours bloqué à 4m50s');
 
-    // Débloqué après 5 min (+5m01s)
-    const after5Min = await checkSuperAdminLockStatus('admin@efa-test.com', '198.51.100.7', {
+    const after5Min = await checkSuperAdminLockStatus('admin@efa-test.com', '2001:db8::1', {
       store,
       nowMs: t0 + 2000 + 301_000,
     });
-    assert(!after5Min.locked, 'Test 4 : après 5 minutes, locked=false, reconnexion autorisée');
+    assert(!after5Min.locked, 'Après 5 minutes, locked=false, reconnexion autorisée');
 
-    await resetSuperAdminAttempts('admin@efa-test.com', '198.51.100.7', { store, nowMs: t0 + 2000 + 302_000 });
-    assert(
-      rows.every((r) => r.attempts === 0 && r.locked_until === null),
-      'Après reconnexion réussie, attempts=0 et locked_until=null'
-    );
+    await resetSuperAdminAttempts('ADMIN@EFA-TEST.COM', '2001:db8::1', { store, nowMs: t0 + 2000 + 302_000 });
+    assert(rows.every((r) => r.attempts === 0 && r.locked_until === null), 'Compteur réinitialisé après succès');
   }
 
-  // TEST 6 : Login client/employé/boutique NON affecté + rendu UI préservé
-  console.log('\n--- TEST 6 : Login client/boutique non affecté & UI ---');
+  // ROBUSTESSE : Si Supabase échoue (clé invalide / erreur RLS / table indisponible), le login ne plante JAMAIS
+  console.log('\n--- ROBUSTESSE : Repli si requête Supabase échoue ---');
+  {
+    clearMemoryAdminLoginAttempts();
+    process.env.VITE_SUPABASE_ANON_KEY = 'invalid_key_triggering_401_from_supabase';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'invalid_service_role_key_triggering_401';
+    const resFallback = createMockRes();
+    await handler(
+      {
+        method: 'POST',
+        headers: { 'x-forwarded-for': '198.51.100.44' },
+        body: { email: 'admin@efa-test.com', password: 'CorrectSuperSecret!99' },
+      },
+      resFallback
+    );
+    const outFallback = resFallback.getResult();
+    assert(
+      outFallback.statusCode === 200 && outFallback.body?.success === true && Boolean(outFallback.body?.token),
+      'Même si la requête Supabase échoue (ex: mauvaise clé), le login valide réussit sans bloquer'
+    );
+    delete process.env.VITE_SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  }
+
+  // Login client/boutique NON affecté + UI préservée
+  console.log('\n--- BOUTIQUE / CLIENT & UI ---');
   {
     const empCheck = await verifyUserPinForBoutique({
       pin: '4567',
@@ -209,7 +263,7 @@ async function runTests() {
         is_active: true,
       },
     });
-    assert(empCheck.matched === true, 'Test 6 : Le login boutique / client fonctionne normalement sans blocage Super Admin');
+    assert(empCheck.matched === true, 'Le login boutique / client fonctionne normalement sans blocage Super Admin');
 
     const mockStorage: Record<string, string> = {};
     (globalThis as any).localStorage = {
@@ -223,7 +277,7 @@ async function runTests() {
     assert(html.includes('3 tentatives max, blocage 5 min.'), 'Texte discret "3 tentatives max, blocage 5 min." affiché');
   }
 
-  console.log('\n🎉 TOUS LES TESTS RATE LIMIT SUPER ADMIN (1 À 6) ONT RÉUSSI !\n');
+  console.log('\n🎉 TOUS LES TESTS RATE LIMIT SUPER ADMIN ONT RÉUSSI !\n');
 }
 
 runTests().catch((err) => {

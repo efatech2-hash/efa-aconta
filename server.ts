@@ -740,78 +740,105 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
 
 // Connexion Super Admin avec limitation anti-bruteforce 3 tentatives -> blocage 5 min
 app.post('/api/admin/login', async (req: Request, res: Response) => {
-  const { email, password } = req.body || {};
-  const expectedEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
-  const expectedPassword = process.env.SUPER_ADMIN_PASSWORD || '';
+  try {
+    const { email, password } = req.body || {};
+    const expectedEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
+    const expectedPassword = process.env.SUPER_ADMIN_PASSWORD || '';
 
-  if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
-    return res.status(400).json({ success: false, error: 'Email et mot de passe requis' });
-  }
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const passwordStr = typeof password === 'string' ? password : '';
 
-  if (!expectedEmail || !expectedPassword) {
-    console.error('[SECURITY ALERT] Variables SUPER_ADMIN_EMAIL ou SUPER_ADMIN_PASSWORD non configurées !');
-    return res.status(500).json({ success: false, error: 'Configuration serveur incomplète' });
-  }
+    if (!cleanEmail || !passwordStr) {
+      return res.status(400).json({ success: false, error: 'Email et mot de passe requis' });
+    }
 
-  const cleanEmail = email.trim().toLowerCase();
-  const clientIp = extractClientIp(req);
+    if (!expectedEmail || !expectedPassword) {
+      console.error('[SECURITY ALERT] Variables SUPER_ADMIN_EMAIL ou SUPER_ADMIN_PASSWORD non configurées !');
+      return res.status(500).json({ success: false, error: 'Configuration serveur incomplète' });
+    }
 
-  // 1. Vérifier d'abord si locked_until > now() pour cet email OU cette IP
-  const lockCheck = await checkSuperAdminLockStatus(cleanEmail, clientIp);
-  if (lockCheck.locked) {
-    res.setHeader('Retry-After', String(lockCheck.remainingSeconds));
-    return res.status(429).json({
+    const clientIp = extractClientIp(req);
+
+    // 1. Vérifier d'abord si locked_until > now() pour cet email OU cette IP (fail-open si erreur technique)
+    try {
+      const lockCheck = await checkSuperAdminLockStatus(cleanEmail, clientIp);
+      if (lockCheck.locked) {
+        res.setHeader('Retry-After', String(lockCheck.remainingSeconds));
+        return res.status(429).json({
+          success: false,
+          locked: true,
+          lockedUntil: lockCheck.lockedUntil,
+          remainingSeconds: lockCheck.remainingSeconds,
+          remainingMinutes: lockCheck.remainingMinutes,
+          error: lockCheck.message,
+        });
+      }
+    } catch (lockErr: any) {
+      console.error('[Server Admin Login] Échec vérification blocage (poursuite du login):', lockErr?.message || lockErr);
+    }
+
+    const isEmailMatch = safeStringCompare(cleanEmail, expectedEmail);
+    const isPassMatch = safeStringCompare(passwordStr, expectedPassword);
+
+    if (isEmailMatch && isPassMatch) {
+      try {
+        await resetSuperAdminAttempts(cleanEmail, clientIp);
+      } catch (resetErr: any) {
+        console.error('[Server Admin Login] Erreur réinitialisation compteur:', resetErr?.message || resetErr);
+      }
+      // Génération d'un token aléatoire cryptographiquement fort (256 bits)
+      const token = 'admin_sec_' + crypto.randomBytes(32).toString('hex');
+      const now = Date.now();
+      adminSessions.set(token, {
+        token,
+        createdAt: now,
+        expiresAt: now + 8 * 60 * 60 * 1000, // Valide 8 heures
+      });
+
+      return res.json({
+        success: true,
+        token,
+        email: expectedEmail,
+        whatsappNumber: process.env.WHATSAPP_NUMBER || '22896100972',
+      });
+    }
+
+    try {
+      const failRes = await recordSuperAdminFailedAttempt(cleanEmail, clientIp);
+      if (failRes.locked) {
+        res.setHeader('Retry-After', String(failRes.remainingSeconds));
+        return res.status(429).json({
+          success: false,
+          locked: true,
+          lockedUntil: failRes.lockedUntil,
+          remainingSeconds: failRes.remainingSeconds,
+          remainingMinutes: failRes.remainingMinutes,
+          attemptsLeft: 0,
+          error: failRes.message,
+        });
+      }
+
+      return res.status(401).json({
+        success: false,
+        locked: false,
+        attemptsLeft: failRes.attemptsLeft,
+        error: failRes.message,
+      });
+    } catch (recordErr: any) {
+      console.error('[Server Admin Login] Erreur enregistrement tentative:', recordErr?.message || recordErr);
+      return res.status(401).json({
+        success: false,
+        locked: false,
+        error: 'Email ou mot de passe incorrect. Accès refusé.',
+      });
+    }
+  } catch (err: any) {
+    console.error('[Server Admin Login] Erreur critique:', err?.message || err);
+    return res.status(500).json({
       success: false,
-      locked: true,
-      lockedUntil: lockCheck.lockedUntil,
-      remainingSeconds: lockCheck.remainingSeconds,
-      remainingMinutes: lockCheck.remainingMinutes,
-      error: lockCheck.message,
+      error: 'Erreur interne lors de la connexion Super Admin.',
     });
   }
-
-  const isEmailMatch = safeStringCompare(cleanEmail, expectedEmail);
-  const isPassMatch = safeStringCompare(password, expectedPassword);
-
-  if (isEmailMatch && isPassMatch) {
-    await resetSuperAdminAttempts(cleanEmail, clientIp);
-    // Génération d'un token aléatoire cryptographiquement fort (256 bits)
-    const token = 'admin_sec_' + crypto.randomBytes(32).toString('hex');
-    const now = Date.now();
-    adminSessions.set(token, {
-      token,
-      createdAt: now,
-      expiresAt: now + 8 * 60 * 60 * 1000, // Valide 8 heures
-    });
-
-    return res.json({
-      success: true,
-      token,
-      email: expectedEmail,
-      whatsappNumber: process.env.WHATSAPP_NUMBER || '22896100972',
-    });
-  }
-
-  const failRes = await recordSuperAdminFailedAttempt(cleanEmail, clientIp);
-  if (failRes.locked) {
-    res.setHeader('Retry-After', String(failRes.remainingSeconds));
-    return res.status(429).json({
-      success: false,
-      locked: true,
-      lockedUntil: failRes.lockedUntil,
-      remainingSeconds: failRes.remainingSeconds,
-      remainingMinutes: failRes.remainingMinutes,
-      attemptsLeft: 0,
-      error: failRes.message,
-    });
-  }
-
-  return res.status(401).json({
-    success: false,
-    locked: false,
-    attemptsLeft: failRes.attemptsLeft,
-    error: failRes.message,
-  });
 });
 
 app.post('/api/admin/verify', (req: Request, res: Response) => {

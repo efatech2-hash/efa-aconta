@@ -7,7 +7,7 @@ export const SUPER_ADMIN_ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // Fenêtre de suiv
 export interface SuperAdminAttemptRow {
   id?: string;
   email: string;
-  ip_address: string;
+  ip_address: string | null;
   attempts: number;
   last_attempt_at: string;
   locked_until: string | null;
@@ -46,24 +46,42 @@ export function clearMemorySuperAdminAttempts(): void {
 }
 
 export function extractClientIp(req: any): string {
-  const headers = req?.headers || {};
-  const xff = headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.trim()) {
-    return xff.split(',')[0].trim();
+  try {
+    const headers = req?.headers || {};
+    const xff = headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+      const first = xff.split(',')[0]?.trim();
+      if (first) return first;
+    }
+    if (Array.isArray(xff) && xff.length > 0) {
+      const first = String(xff[0] ?? '').split(',')[0]?.trim();
+      if (first) return first;
+    }
+    const xRealIp = headers['x-real-ip'] || headers['x-vercel-forwarded-for'];
+    if (typeof xRealIp === 'string' && xRealIp.trim()) {
+      const first = xRealIp.split(',')[0]?.trim();
+      if (first) return first;
+    }
+    const remote = req?.socket?.remoteAddress || req?.ip || '';
+    const cleaned = typeof remote === 'string' ? remote.trim() : String(remote ?? '').trim();
+    return cleaned || 'unknown';
+  } catch {
+    return 'unknown';
   }
-  if (Array.isArray(xff) && xff.length > 0) {
-    return String(xff[0]).split(',')[0].trim();
-  }
-  const xRealIp = headers['x-real-ip'] || headers['x-vercel-forwarded-for'];
-  if (typeof xRealIp === 'string' && xRealIp.trim()) {
-    return xRealIp.split(',')[0].trim();
-  }
-  const remote = req?.socket?.remoteAddress || req?.ip || '127.0.0.1';
-  return String(remote).trim() || '127.0.0.1';
 }
 
-export function normalizeAttemptEmail(email: string): string {
-  return String(email || '').trim().toLowerCase();
+export function normalizeAttemptEmail(email?: string | null): string {
+  if (typeof email !== 'string') return '';
+  return email.trim().toLowerCase();
+}
+
+export function normalizeAttemptIp(ip?: string | null): string {
+  if (typeof ip !== 'string') return '';
+  const cleaned = ip.trim();
+  if (!cleaned || cleaned.toLowerCase() === 'null' || cleaned.toLowerCase() === 'undefined') {
+    return '';
+  }
+  return cleaned;
 }
 
 export function formatLockMessage(remainingMinutes: number): string {
@@ -77,15 +95,26 @@ export function formatAttemptsLeftMessage(attemptsLeft: number): string {
   return `Mot de passe incorrect. Il vous reste ${left} ${label} avant blocage 5 min.`;
 }
 
-function sanitizeFilterValue(val: string): string {
-  return val.replace(/[,()\\"'\r\n\s]/g, '').trim();
+function deduplicateRows(rows: SuperAdminAttemptRow[]): SuperAdminAttemptRow[] {
+  const seen = new Set<string>();
+  const out: SuperAdminAttemptRow[] = [];
+  for (const row of rows) {
+    const key = row.id || `${row.email}|${row.ip_address ?? ''}|${row.last_attempt_at}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(row);
+    }
+  }
+  return out;
 }
 
 export function createMemoryAttemptStore(rows: SuperAdminAttemptRow[] = memoryFallbackRows): AttemptStoreAdapter {
   return {
     async findMatching(email: string, ip: string) {
+      const cleanEmail = normalizeAttemptEmail(email);
+      const cleanIp = normalizeAttemptIp(ip);
       return rows
-        .filter((r) => (email && r.email === email) || (ip && r.ip_address === ip))
+        .filter((r) => (cleanEmail && r.email === cleanEmail) || (cleanIp && r.ip_address === cleanIp))
         .map((r) => ({ ...r }));
     },
     async insertRow(row: SuperAdminAttemptRow) {
@@ -100,8 +129,10 @@ export function createMemoryAttemptStore(rows: SuperAdminAttemptRow[] = memoryFa
       if (target) Object.assign(target, patch);
     },
     async updateMatching(email: string, ip: string, patch: Partial<SuperAdminAttemptRow>) {
+      const cleanEmail = normalizeAttemptEmail(email);
+      const cleanIp = normalizeAttemptIp(ip);
       for (const r of rows) {
-        if ((email && r.email === email) || (ip && r.ip_address === ip)) {
+        if ((cleanEmail && r.email === cleanEmail) || (cleanIp && r.ip_address === cleanIp)) {
           Object.assign(r, patch);
         }
       }
@@ -110,32 +141,46 @@ export function createMemoryAttemptStore(rows: SuperAdminAttemptRow[] = memoryFa
 }
 
 export function createSupabaseAttemptStore(client: SupabaseClient): AttemptStoreAdapter {
+  const cols = 'id, email, ip_address, attempts, last_attempt_at, locked_until, created_at';
+
   return {
     async findMatching(email: string, ip: string) {
-      const cleanEmail = sanitizeFilterValue(email);
-      const cleanIp = sanitizeFilterValue(ip);
-      const clauses = [
-        cleanEmail ? `email.eq.${cleanEmail}` : '',
-        cleanIp ? `ip_address.eq.${cleanIp}` : '',
-      ].filter(Boolean);
+      const cleanEmail = normalizeAttemptEmail(email);
+      const cleanIp = normalizeAttemptIp(ip);
+      const queries: PromiseLike<{ data: any[] | null; error: any }>[] = [];
 
-      if (clauses.length === 0) return [];
-
-      const { data, error } = await client
-        .from('super_admin_login_attempts')
-        .select('id, email, ip_address, attempts, last_attempt_at, locked_until, created_at')
-        .or(clauses.join(','));
-
-      if (error) {
-        throw new Error(error.message || 'Supabase select error');
+      if (cleanEmail) {
+        queries.push(
+          client.from('super_admin_login_attempts').select(cols).eq('email', cleanEmail)
+        );
       }
-      return (data || []) as SuperAdminAttemptRow[];
+      if (cleanIp && cleanIp !== 'unknown') {
+        queries.push(
+          client.from('super_admin_login_attempts').select(cols).eq('ip_address', cleanIp)
+        );
+      }
+
+      if (queries.length === 0) return [];
+
+      const results = await Promise.all(queries);
+      const collected: SuperAdminAttemptRow[] = [];
+
+      for (const res of results) {
+        if (res.error) {
+          throw new Error(res.error.message || 'Supabase select error');
+        }
+        if (Array.isArray(res.data)) {
+          collected.push(...(res.data as SuperAdminAttemptRow[]));
+        }
+      }
+
+      return deduplicateRows(collected);
     },
     async insertRow(row: SuperAdminAttemptRow) {
       const { error } = await client.from('super_admin_login_attempts').insert([
         {
-          email: row.email,
-          ip_address: row.ip_address,
+          email: normalizeAttemptEmail(row.email),
+          ip_address: normalizeAttemptIp(row.ip_address) || null,
           attempts: row.attempts,
           last_attempt_at: row.last_attempt_at,
           locked_until: row.locked_until,
@@ -155,38 +200,59 @@ export function createSupabaseAttemptStore(client: SupabaseClient): AttemptStore
       }
     },
     async updateMatching(email: string, ip: string, patch: Partial<SuperAdminAttemptRow>) {
-      const cleanEmail = sanitizeFilterValue(email);
-      const cleanIp = sanitizeFilterValue(ip);
-      const clauses = [
-        cleanEmail ? `email.eq.${cleanEmail}` : '',
-        cleanIp ? `ip_address.eq.${cleanIp}` : '',
-      ].filter(Boolean);
+      const cleanEmail = normalizeAttemptEmail(email);
+      const cleanIp = normalizeAttemptIp(ip);
+      const updates: PromiseLike<{ error: any }>[] = [];
 
-      if (clauses.length === 0) return;
+      if (cleanEmail) {
+        updates.push(
+          client.from('super_admin_login_attempts').update(patch).eq('email', cleanEmail)
+        );
+      }
+      if (cleanIp && cleanIp !== 'unknown') {
+        updates.push(
+          client.from('super_admin_login_attempts').update(patch).eq('ip_address', cleanIp)
+        );
+      }
 
-      const { error } = await client
-        .from('super_admin_login_attempts')
-        .update(patch)
-        .or(clauses.join(','));
-      if (error) {
-        throw new Error(error.message || 'Supabase updateMatching error');
+      if (updates.length === 0) return;
+
+      const results = await Promise.all(updates);
+      for (const res of results) {
+        if (res.error) {
+          throw new Error(res.error.message || 'Supabase updateMatching error');
+        }
       }
     },
   };
 }
 
 export function getAdminSupabaseClient(): SupabaseClient | null {
-  const supabaseUrl = (process.env.VITE_SUPABASE_URL || 'https://ebqhujxkliutkkhgsekd.supabase.co').trim();
-  const supabaseKey = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
-  if (!supabaseUrl || !supabaseKey || supabaseKey.startsWith('dummy_')) {
+  try {
+    const supabaseUrl = (
+      process.env.VITE_SUPABASE_URL ||
+      process.env.SUPABASE_URL ||
+      'https://ebqhujxkliutkkhgsekd.supabase.co'
+    ).trim();
+    const supabaseKey = (
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      ''
+    ).trim();
+    if (!supabaseUrl || !supabaseKey || supabaseKey.startsWith('dummy_')) {
+      return null;
+    }
+    return createClient(supabaseUrl, supabaseKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+  } catch (err: any) {
+    console.error('[SuperAdminRateLimit] Impossible d’initialiser le client Supabase:', err?.message || err);
     return null;
   }
-  return createClient(supabaseUrl, supabaseKey);
 }
 
 async function resolveDefaultStore(): Promise<AttemptStoreAdapter> {
@@ -200,11 +266,11 @@ async function withResilientStore<T>(
   fn: (s: AttemptStoreAdapter) => Promise<T>
 ): Promise<T> {
   if (store) return fn(store);
-  const primary = await resolveDefaultStore();
   try {
+    const primary = await resolveDefaultStore();
     return await fn(primary);
-  } catch (err) {
-    console.warn('[SuperAdminRateLimit] Repli mémoire locale suite erreur Supabase:', (err as any)?.message || err);
+  } catch (err: any) {
+    console.warn('[SuperAdminRateLimit] Erreur Supabase (repli mémoire locale):', err?.message || err);
     return fn(createMemoryAttemptStore());
   }
 }
@@ -213,13 +279,22 @@ async function withResilientStore<T>(
  * 1. Vérifier AVANT la vérification du mot de passe si l'email OU l'IP est bloqué (locked_until > now)
  */
 export async function checkSuperAdminLockStatus(
-  email: string,
-  ip: string,
+  email?: string | null,
+  ip?: string | null,
   options?: { store?: AttemptStoreAdapter; nowMs?: number }
 ): Promise<SuperAdminRateLimitCheckResult> {
   const cleanEmail = normalizeAttemptEmail(email);
-  const cleanIp = String(ip || '127.0.0.1').trim();
+  const cleanIp = normalizeAttemptIp(ip);
   const nowMs = options?.nowMs ?? Date.now();
+
+  if (!cleanEmail && !cleanIp) {
+    return {
+      locked: false,
+      remainingSeconds: 0,
+      remainingMinutes: 0,
+      lockedUntil: null,
+    };
+  }
 
   return withResilientStore(options?.store, async (store) => {
     const rows = await store.findMatching(cleanEmail, cleanIp);
@@ -240,11 +315,10 @@ export async function checkSuperAdminLockStatus(
       }
     }
 
-    // Nettoyage des blocages expirés (> 5 min) pour permettre une reconnexion propre
     if (expiredIds.length > 0) {
       await Promise.all(
         expiredIds.map((id) =>
-          store.updateById(id, { attempts: 0, locked_until: null })
+          store.updateById(id, { attempts: 0, locked_until: null }).catch(() => undefined)
         )
       );
     }
@@ -277,12 +351,13 @@ export async function checkSuperAdminLockStatus(
  * - Si attempts >= 3 -> locked_until = now() + 5 min, attempts = 0 après blocage
  */
 export async function recordSuperAdminFailedAttempt(
-  email: string,
-  ip: string,
+  email?: string | null,
+  ip?: string | null,
   options?: { store?: AttemptStoreAdapter; nowMs?: number }
 ): Promise<SuperAdminFailureResult> {
   const cleanEmail = normalizeAttemptEmail(email);
-  const cleanIp = String(ip || '127.0.0.1').trim();
+  const cleanIp = normalizeAttemptIp(ip);
+  const storedIp = cleanIp || null;
   const nowMs = options?.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
 
@@ -293,7 +368,8 @@ export async function recordSuperAdminFailedAttempt(
     let exactRow: SuperAdminAttemptRow | undefined;
 
     for (const row of rows) {
-      if (row.email === cleanEmail && row.ip_address === cleanIp) {
+      const rowIp = normalizeAttemptIp(row.ip_address);
+      if (row.email === cleanEmail && rowIp === cleanIp) {
         exactRow = row;
       }
       const lockMs = row.locked_until ? new Date(row.locked_until).getTime() : 0;
@@ -314,7 +390,6 @@ export async function recordSuperAdminFailedAttempt(
     if (nextAttempts >= SUPER_ADMIN_MAX_ATTEMPTS) {
       const lockedUntilIso = new Date(nowMs + SUPER_ADMIN_LOCK_DURATION_MS).toISOString();
 
-      // Réinitialiser les compteurs partiels de cette IP/email et poser locked_until = now + 5 min, attempts = 0
       if (rows.length > 0) {
         await store.updateMatching(cleanEmail, cleanIp, {
           attempts: 0,
@@ -331,7 +406,7 @@ export async function recordSuperAdminFailedAttempt(
       } else {
         await store.insertRow({
           email: cleanEmail,
-          ip_address: cleanIp,
+          ip_address: storedIp,
           attempts: 0,
           last_attempt_at: nowIso,
           locked_until: lockedUntilIso,
@@ -359,7 +434,7 @@ export async function recordSuperAdminFailedAttempt(
     } else {
       await store.insertRow({
         email: cleanEmail,
-        ip_address: cleanIp,
+        ip_address: storedIp,
         attempts: nextAttempts,
         last_attempt_at: nowIso,
         locked_until: null,
@@ -383,13 +458,15 @@ export async function recordSuperAdminFailedAttempt(
  * 3. Connexion réussie : remettre attempts = 0, locked_until = null
  */
 export async function resetSuperAdminAttempts(
-  email: string,
-  ip: string,
+  email?: string | null,
+  ip?: string | null,
   options?: { store?: AttemptStoreAdapter; nowMs?: number }
 ): Promise<void> {
   const cleanEmail = normalizeAttemptEmail(email);
-  const cleanIp = String(ip || '127.0.0.1').trim();
+  const cleanIp = normalizeAttemptIp(ip);
   const nowIso = new Date(options?.nowMs ?? Date.now()).toISOString();
+
+  if (!cleanEmail && !cleanIp) return;
 
   await withResilientStore(options?.store, async (store) => {
     const rows = await store.findMatching(cleanEmail, cleanIp);

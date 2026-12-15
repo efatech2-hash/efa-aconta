@@ -369,8 +369,16 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: emailInput, password: passwordInput }),
       });
-      const data = await resp.json();
-      if (resp.ok && (data.token || data.success)) {
+
+      const rawText = await resp.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (resp.ok && data && (data.token || data.success)) {
         setLockUntilMs(null);
         setLockRemainingSeconds(0);
         const token = data.token || 'admin_token';
@@ -382,6 +390,7 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         loadBoutiques();
         return;
       }
+
       if (data?.locked || resp.status === 429) {
         const untilMs = data?.lockedUntil
           ? new Date(data.lockedUntil).getTime()
@@ -394,7 +403,18 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         setLoginError(data?.error || `Trop de tentatives, réessayez dans 5 minutes. Il reste ${remMin} min.`);
         return;
       }
-      setLoginError(data.error || 'Email ou mot de passe incorrect. Accès refusé.');
+
+      if (data?.error) {
+        setLoginError(data.error);
+        return;
+      }
+
+      if (resp.status >= 500) {
+        setLoginError('Erreur technique lors de la connexion. Veuillez réessayer.');
+        return;
+      }
+
+      setLoginError('Email ou mot de passe incorrect. Accès refusé.');
     } catch {
       setLoginError('Serveur de sécurité indisponible. Veuillez vérifier votre connexion.');
     } finally {
