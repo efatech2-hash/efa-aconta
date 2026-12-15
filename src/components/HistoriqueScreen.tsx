@@ -18,17 +18,32 @@ import {
   Lock,
   Download,
   Clock,
+  ClipboardCheck,
 } from 'lucide-react';
-import type { Patron, Employe, HistoriqueAction, ActionType } from '../lib/types';
+import type {
+  Patron,
+  Employe,
+  HistoriqueAction,
+  ActionType,
+  CurrentUser,
+  Produit,
+  Vente,
+  Depense,
+} from '../lib/types';
 import { getHistoriqueActions, formatLocalDate, exportHistoriqueCSV } from '../lib/historique';
 import { hasAccess } from '../lib/checkLimits';
 import { BoutonRetour } from './BoutonRetour';
 import { supabase } from '../lib/supabase';
 import { getActiveBoutiqueId } from '../lib/deviceAuth';
+import { InventaireView } from './InventaireView';
 
 interface HistoriqueScreenProps {
   patron: Patron;
   employes: Employe[];
+  currentUser?: CurrentUser | null;
+  products?: Produit[];
+  ventes?: Vente[];
+  depenses?: Depense[];
   onBack: () => void;
   onOpenSubscriptionModal: (plan?: 'populaire' | 'pro', reason?: string) => void;
 }
@@ -36,9 +51,14 @@ interface HistoriqueScreenProps {
 export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
   patron,
   employes,
+  currentUser = null,
+  products = [],
+  ventes = [],
+  depenses = [],
   onBack,
   onOpenSubscriptionModal,
 }) => {
+  const [showInventaire, setShowInventaire] = useState(false);
   const [actions, setActions] = useState<HistoriqueAction[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -220,6 +240,23 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
     }
   };
 
+  useEffect(() => {
+    setShowInventaire(false);
+  }, [activeBoutiqueId]);
+
+  if (showInventaire) {
+    return (
+      <InventaireView
+        patron={patron}
+        currentUser={currentUser}
+        products={products}
+        ventes={ventes}
+        depenses={depenses}
+        onBackToHistorique={() => setShowInventaire(false)}
+      />
+    );
+  }
+
   return (
     <div className="space-y-6 pb-28 select-none relative pt-2">
       {/* CORRECTION 3: Bouton Retour tactile mobile responsive */}
@@ -246,8 +283,17 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
           </div>
         </div>
 
-        {/* Boutons Export CSV & Export Pro */}
+        {/* Boutons Inventaire, Export CSV & Export Pro */}
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowInventaire(true)}
+            className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-[#6C5CE7] hover:bg-[#5b4bc4] active:scale-95 text-white font-black text-xs sm:text-sm flex items-center gap-2 shadow-sm transition cursor-pointer"
+          >
+            <ClipboardCheck className="w-4 h-4 stroke-[2.5]" />
+            <span>Inventaire</span>
+          </button>
+
           <button
             type="button"
             onClick={handleExportCSV}

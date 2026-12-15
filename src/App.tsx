@@ -1842,7 +1842,18 @@ export default function App() {
           {(activeTab === 'stock' || activeTab === 'ajouter') && currentUser && currentUser.role === 'patron' && <StockScreen patron={patron} products={products} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
           {activeTab === 'employes' && currentUser && currentUser.role === 'patron' && <EmployesScreen patron={patron} employes={employes} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
           {activeTab === 'ambassadrice' && currentUser && currentUser.role === 'patron' && <AmbassadriceScreen patron={patron} parrainages={parrainages} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onPreviewInvite={(slug) => setPreviewInviteSlug(slug)} />}
-          {activeTab === 'historique' && currentUser && currentUser.role === 'patron' && <HistoriqueScreen patron={patron} employes={employes} onBack={() => setActiveTab('home')} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
+          {activeTab === 'historique' && currentUser && currentUser.role === 'patron' && (
+            <HistoriqueScreen
+              patron={patron}
+              employes={employes}
+              currentUser={currentUser}
+              products={products}
+              ventes={ventes}
+              depenses={depenses}
+              onBack={() => setActiveTab('home')}
+              onOpenSubscriptionModal={handleOpenSubscriptionModal}
+            />
+          )}
           {activeTab === 'mon-abonnement' && currentUser && currentUser.role === 'patron' && patron && <MonAbonnementScreen patron={patron} onBack={() => handleNavigate('home')} onOpenSubscriptionModal={handleOpenSubscriptionModal} onRefreshPatron={() => loadDatabase({ force: true })} />}
           {activeTab === 'mes-ventes' && currentUser && <MesVentesScreen currentUser={currentUser} ventes={ventes} boutiqueId={getActiveBoutiqueId(patron)} onBack={() => setActiveTab('home')} />}
           {activeTab === 'mes-boutiques' && currentUser && currentUser.role === 'patron' && (

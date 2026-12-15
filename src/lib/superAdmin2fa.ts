@@ -32,6 +32,14 @@ export function normalizeAdminEmail(email?: string | null): string {
   return email.trim().toLowerCase();
 }
 
+function getEphemeral2faKey(): Buffer {
+  const g = globalThis as { __efaEphemeral2faKey?: Buffer };
+  if (!g.__efaEphemeral2faKey) {
+    g.__efaEphemeral2faKey = crypto.randomBytes(32);
+  }
+  return g.__efaEphemeral2faKey;
+}
+
 function getEncryptionKey(): Buffer {
   const rawSecret = (
     process.env.TWO_FACTOR_ENCRYPTION_KEY ||
@@ -42,9 +50,15 @@ function getEncryptionKey(): Buffer {
     return crypto.createHash('sha256').update(`efa_2fa_aes:${rawSecret}`).digest();
   }
   const adminEmail = normalizeAdminEmail(process.env.SUPER_ADMIN_EMAIL || '');
-  const adminPassword = process.env.SUPER_ADMIN_PASSWORD || '';
+  const adminPassword = (process.env.SUPER_ADMIN_PASSWORD || '').trim();
+  if (adminPassword) {
+    return crypto
+      .createHmac('sha256', adminPassword)
+      .update(`efa_2fa_aes:${adminEmail}`)
+      .digest();
+  }
   return crypto
-    .createHmac('sha256', adminPassword || 'fallback_ephemeral_key')
+    .createHmac('sha256', getEphemeral2faKey())
     .update(`efa_2fa_aes:${adminEmail}`)
     .digest();
 }

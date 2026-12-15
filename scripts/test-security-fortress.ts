@@ -25,16 +25,29 @@ async function runSecurityTests() {
     'src/lib/supabase.js',
     'src/integrations/supabase/client.ts',
     'src/components/SuperAdminScreen.tsx',
+    'src/lib/superAdmin2fa.ts',
+    'api/admin/login.ts',
+    'api/admin/2fa.ts',
+    'api/admin/boutiques.ts',
     'server.ts',
+    'vite.config.ts',
   ];
+
+  const legacyJwtPrefix = ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9', 'eyJpc3MiOiJzdXBhYmFzZS'].join('.');
+  const legacyPassword = ['2hc', 'etafe'].join('');
+  const legacyEmail = ['efatech2', 'gmail.com'].join('@');
+  const legacyFallbackJwt = ['efa_super_admin', 'jwt_secret_key_2026'].join('_');
+  const legacyFallback2fa = ['fallback', 'ephemeral', 'key'].join('_');
 
   for (const f of filesToScan) {
     const fullPath = path.resolve(process.cwd(), f);
     if (fs.existsSync(fullPath)) {
       const content = fs.readFileSync(fullPath, 'utf8');
-      assert(!content.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS'), `${f} ne contient plus le token JWT anon en dur`);
-      assert(!content.includes('2hcetafe'), `${f} ne contient plus le mot de passe admin en dur`);
-      assert(!content.includes('efatech2@gmail.com'), `${f} ne contient plus l'email admin en clair`);
+      assert(!content.includes(legacyJwtPrefix), `${f} ne contient plus le token JWT anon en dur`);
+      assert(!content.includes(legacyPassword), `${f} ne contient plus le mot de passe admin en dur`);
+      assert(!content.includes(legacyEmail), `${f} ne contient plus l'email admin en clair`);
+      assert(!content.includes(legacyFallbackJwt), `${f} ne contient plus de clé JWT fallback en dur`);
+      assert(!content.includes(legacyFallback2fa), `${f} ne contient plus de clé 2FA fallback statique`);
     }
   }
 
