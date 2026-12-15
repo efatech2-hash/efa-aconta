@@ -14,6 +14,13 @@ import {
   recordSuperAdminFailedAttempt,
   resetSuperAdminAttempts,
 } from './src/lib/superAdminRateLimit';
+import {
+  getAdmin2faStatus,
+  setupAdmin2fa,
+  enableAdmin2fa,
+  disableAdmin2fa,
+  verifyAdmin2faChallenge,
+} from './src/lib/superAdmin2fa';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -707,10 +714,12 @@ app.post('/api/webhooks/paiement', async (req: Request, res: Response) => {
 // ==============================================================================
 interface AdminSessionInfo {
   token: string;
+  email: string;
   createdAt: number;
   expiresAt: number;
 }
 const adminSessions = new Map<string, AdminSessionInfo>();
+const pending2faSessions = new Map<string, AdminSessionInfo>();
 
 function safeStringCompare(a: string, b: string): boolean {
   if (!a || !b) return false;
@@ -786,17 +795,41 @@ app.post('/api/admin/login', async (req: Request, res: Response) => {
       } catch (resetErr: any) {
         console.error('[Server Admin Login] Erreur réinitialisation compteur:', resetErr?.message || resetErr);
       }
+
+      try {
+        const twoFaStatus = await getAdmin2faStatus(expectedEmail);
+        if (twoFaStatus.enabled) {
+          const tempToken = 'admin_2fa_' + crypto.randomBytes(24).toString('hex');
+          const now = Date.now();
+          pending2faSessions.set(tempToken, {
+            token: tempToken,
+            email: expectedEmail,
+            createdAt: now,
+            expiresAt: now + 5 * 60 * 1000,
+          });
+          return res.json({
+            success: true,
+            requires2FA: true,
+            tempToken,
+          });
+        }
+      } catch (twoFaErr: any) {
+        console.error('[Server Admin Login] Erreur vérification statut 2FA:', twoFaErr?.message || twoFaErr);
+      }
+
       // Génération d'un token aléatoire cryptographiquement fort (256 bits)
       const token = 'admin_sec_' + crypto.randomBytes(32).toString('hex');
       const now = Date.now();
       adminSessions.set(token, {
         token,
+        email: expectedEmail,
         createdAt: now,
         expiresAt: now + 8 * 60 * 60 * 1000, // Valide 8 heures
       });
 
       return res.json({
         success: true,
+        requires2FA: false,
         token,
         email: expectedEmail,
         whatsappNumber: process.env.WHATSAPP_NUMBER || '22896100972',
@@ -857,6 +890,129 @@ app.post('/api/admin/logout', (req: Request, res: Response) => {
   const { token } = req.body || {};
   if (token) adminSessions.delete(token);
   return res.json({ success: true });
+});
+
+app.get('/api/admin/2fa', requireAdminAuth, async (_req: Request, res: Response) => {
+  try {
+    const adminEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
+    const status = await getAdmin2faStatus(adminEmail);
+    return res.json({ success: true, ...status });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erreur statut 2FA' });
+  }
+});
+
+app.post('/api/admin/2fa', async (req: Request, res: Response) => {
+  try {
+    const { action, tempToken, code, useBackupCode, password } = req.body || {};
+    const expectedEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
+
+    if (action === 'verify-login') {
+      const pending = tempToken ? pending2faSessions.get(String(tempToken).trim()) : undefined;
+      if (!pending || Date.now() > pending.expiresAt) {
+        if (tempToken) pending2faSessions.delete(String(tempToken).trim());
+        return res.status(401).json({
+          success: false,
+          error: 'Session de vérification 2FA expirée. Veuillez vous reconnecter.',
+        });
+      }
+
+      const clientIp = extractClientIp(req);
+      const cleanEmail = pending.email || expectedEmail;
+
+      try {
+        const lockCheck = await checkSuperAdminLockStatus(cleanEmail, clientIp);
+        if (lockCheck.locked) {
+          res.setHeader('Retry-After', String(lockCheck.remainingSeconds));
+          return res.status(429).json({
+            success: false,
+            locked: true,
+            lockedUntil: lockCheck.lockedUntil,
+            remainingSeconds: lockCheck.remainingSeconds,
+            remainingMinutes: lockCheck.remainingMinutes,
+            error: lockCheck.message,
+          });
+        }
+      } catch {}
+
+      const result = await verifyAdmin2faChallenge(cleanEmail, String(code || ''), Boolean(useBackupCode));
+      if (result.valid) {
+        pending2faSessions.delete(pending.token);
+        try {
+          await resetSuperAdminAttempts(cleanEmail, clientIp);
+        } catch {}
+
+        const token = 'admin_sec_' + crypto.randomBytes(32).toString('hex');
+        const now = Date.now();
+        adminSessions.set(token, {
+          token,
+          email: cleanEmail,
+          createdAt: now,
+          expiresAt: now + 8 * 60 * 60 * 1000,
+        });
+        return res.json({
+          success: true,
+          token,
+          usedBackupCode: result.usedBackupCode,
+          backupCodesRemaining: result.backupCodesRemaining,
+        });
+      }
+
+      try {
+        const failRes = await recordSuperAdminFailedAttempt(cleanEmail, clientIp);
+        if (failRes.locked) {
+          res.setHeader('Retry-After', String(failRes.remainingSeconds));
+          return res.status(429).json({
+            success: false,
+            locked: true,
+            lockedUntil: failRes.lockedUntil,
+            remainingSeconds: failRes.remainingSeconds,
+            remainingMinutes: failRes.remainingMinutes,
+            attemptsLeft: 0,
+            error: failRes.message,
+          });
+        }
+        return res.status(401).json({
+          success: false,
+          locked: false,
+          attemptsLeft: failRes.attemptsLeft,
+          error: failRes.message.replace('Mot de passe incorrect.', 'Code invalide.'),
+        });
+      } catch {
+        return res.status(401).json({ success: false, error: 'Code de vérification invalide.' });
+      }
+    }
+
+    // Actions protégées par session Super Admin complète
+    const authHeader = req.headers['authorization'];
+    const token = (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : (req.headers['x-admin-token'] as string))?.trim();
+    const session = token ? adminSessions.get(token) : undefined;
+    if (!session || Date.now() > session.expiresAt) {
+      return res.status(401).json({ success: false, error: 'Authentification Super Admin requise' });
+    }
+    const adminEmail = session.email || expectedEmail;
+
+    if (action === 'setup') {
+      const setup = await setupAdmin2fa(adminEmail);
+      return res.json({ success: true, ...setup });
+    }
+    if (action === 'enable') {
+      const enabled = await enableAdmin2fa(adminEmail, String(code || ''));
+      return res.json({ success: true, ...enabled });
+    }
+    if (action === 'disable') {
+      const expectedPassword = process.env.SUPER_ADMIN_PASSWORD || '';
+      if (!safeStringCompare(String(password || ''), expectedPassword)) {
+        return res.status(401).json({ success: false, error: 'Mot de passe Super Admin incorrect.' });
+      }
+      const disabled = await disableAdmin2fa(adminEmail, String(code || ''));
+      return res.json({ success: true, ...disabled });
+    }
+
+    return res.status(400).json({ success: false, error: 'Action 2FA inconnue' });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err?.message || 'Erreur 2FA' });
+  }
 });
 
 // ==============================================================================

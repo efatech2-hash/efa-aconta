@@ -451,8 +451,54 @@ export default async function handler(req: any, res: any) {
       } catch (resetErr: any) {
         console.error('[API Admin Login] Erreur reset compteur après succès:', resetErr?.message || resetErr);
       }
+
+      // Vérifier si la 2FA est activée pour ce Super Admin (jamais exposer le secret au frontend)
+      let is2faEnabled = false;
+      try {
+        const url = (
+          process.env.VITE_SUPABASE_URL ||
+          process.env.SUPABASE_URL ||
+          'https://ebqhujxkliutkkhgsekd.supabase.co'
+        ).trim();
+        const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+        if (url && serviceKey && !serviceKey.startsWith('dummy_') && !serviceKey.startsWith('invalid_')) {
+          const sbService = createClient(url, serviceKey, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          });
+          const { data: adminRow, error: adminErr } = await sbService
+            .from('super_admin')
+            .select('two_factor_enabled, two_factor_secret')
+            .eq('email', expectedEmail)
+            .maybeSingle();
+          if (!adminErr && adminRow) {
+            is2faEnabled = Boolean(adminRow.two_factor_enabled && adminRow.two_factor_secret);
+          }
+        } else {
+          const memMap = (globalThis as any).__efaMemory2faMap as Map<string, any> | undefined;
+          const memRow = memMap?.get(expectedEmail);
+          if (memRow) {
+            is2faEnabled = Boolean(memRow.two_factor_enabled && memRow.two_factor_secret);
+          }
+        }
+      } catch (twoFaErr: any) {
+        console.error('[API Admin Login] Vérification statut 2FA échouée (poursuite):', twoFaErr?.message || twoFaErr);
+      }
+
+      if (is2faEnabled) {
+        const tempToken = jwt.sign(
+          { email: expectedEmail, role: 'super_admin_2fa_pending' },
+          secret,
+          { expiresIn: '5m' }
+        );
+        return res.status(200).json({
+          success: true,
+          requires2FA: true,
+          tempToken,
+        });
+      }
+
       const token = jwt.sign({ email: expectedEmail, role: 'super_admin' }, secret, { expiresIn: '8h' });
-      return res.status(200).json({ token, success: true });
+      return res.status(200).json({ token, success: true, requires2FA: false });
     }
 
     // 3. Identifiants faux : incrémenter attempts avec try/catch de sécurité
