@@ -223,6 +223,8 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [lockUntilMs, setLockUntilMs] = useState<number | null>(null);
+  const [lockRemainingSeconds, setLockRemainingSeconds] = useState<number>(0);
 
   // 2. Données Dashboard
   const [activeView, setActiveView] = useState<'boutiques' | 'referrals'>('boutiques');
@@ -318,15 +320,43 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
 
   // Numéro WhatsApp Super Admin depuis variable d'environnement ou fallback
   const whatsappNumber =
-    import.meta.env.VITE_WHATSAPP_NUMBER ||
+    (import.meta as any).env?.VITE_WHATSAPP_NUMBER ||
     (typeof process !== 'undefined' && process.env?.WHATSAPP_NUMBER) ||
     '22896100972';
+
+  useEffect(() => {
+    if (!lockUntilMs) {
+      setLockRemainingSeconds(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const diffSec = Math.ceil((lockUntilMs - Date.now()) / 1000);
+      if (diffSec <= 0) {
+        setLockUntilMs(null);
+        setLockRemainingSeconds(0);
+        setLoginError((prev) => (prev && prev.includes('Trop de tentatives') ? null : prev));
+      } else {
+        setLockRemainingSeconds(diffSec);
+      }
+    };
+    updateRemaining();
+    const timer = setInterval(updateRemaining, 1000);
+    return () => clearInterval(timer);
+  }, [lockUntilMs]);
+
+  const isLockedOut = Boolean(lockUntilMs && lockRemainingSeconds > 0);
 
   // ============================================================================
   // LOGIQUE AUTHENTIFICATION SUPER ADMIN SÉPARÉE ET SÉCURISÉE
   // ============================================================================
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLockedOut) {
+      const mins = Math.max(1, Math.ceil(lockRemainingSeconds / 60));
+      setLoginError(`Trop de tentatives, réessayez dans 5 minutes. Il reste ${mins} min.`);
+      return;
+    }
+
     setIsLoggingIn(true);
     setLoginError(null);
 
@@ -341,6 +371,8 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
       });
       const data = await resp.json();
       if (resp.ok && (data.token || data.success)) {
+        setLockUntilMs(null);
+        setLockRemainingSeconds(0);
         const token = data.token || 'admin_token';
         localStorage.setItem('efa_admin_token', token);
         setIsAuthenticated(true);
@@ -348,6 +380,18 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         localStorage.setItem('efa_super_admin_email', emailInput);
         showToast('Connexion Super Admin réussie !', 'success');
         loadBoutiques();
+        return;
+      }
+      if (data?.locked || resp.status === 429) {
+        const untilMs = data?.lockedUntil
+          ? new Date(data.lockedUntil).getTime()
+          : Date.now() + (Number(data?.remainingSeconds) || 300) * 1000;
+        const safeUntil = !isNaN(untilMs) ? untilMs : Date.now() + 5 * 60 * 1000;
+        const remSec = Math.max(1, Math.ceil((safeUntil - Date.now()) / 1000));
+        const remMin = Math.max(1, Math.ceil(remSec / 60));
+        setLockUntilMs(safeUntil);
+        setLockRemainingSeconds(remSec);
+        setLoginError(data?.error || `Trop de tentatives, réessayez dans 5 minutes. Il reste ${remMin} min.`);
         return;
       }
       setLoginError(data.error || 'Email ou mot de passe incorrect. Accès refusé.');
@@ -1290,12 +1334,20 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
             <div className="pt-2">
               <button
                 type="submit"
-                disabled={isLoggingIn}
+                disabled={isLoggingIn || isLockedOut}
                 className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 active:scale-98 text-slate-950 font-black text-base shadow-lg shadow-amber-500/25 transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 <KeyRound className="w-5 h-5" />
                 <span>{isLoggingIn ? 'Vérification...' : 'CONNEXION SUPER ADMIN 🔐'}</span>
               </button>
+              {isLockedOut && (
+                <p className="mt-2 text-center text-xs font-black text-rose-400">
+                  Trop de tentatives, réessayez dans 5 minutes. Il reste {Math.max(1, Math.ceil(lockRemainingSeconds / 60))} min.
+                </p>
+              )}
+              <p className="mt-2 text-center text-[11px] font-semibold text-slate-400">
+                3 tentatives max, blocage 5 min.
+              </p>
             </div>
           </form>
 

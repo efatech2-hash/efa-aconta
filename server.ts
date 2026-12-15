@@ -8,6 +8,12 @@ import dotenv from 'dotenv';
 
 import crypto from 'crypto';
 import { ProductSchema, SaleSchema, EmployeeSchema, AdminActivateBoutiqueSchema } from './src/lib/serverValidation';
+import {
+  extractClientIp,
+  checkSuperAdminLockStatus,
+  recordSuperAdminFailedAttempt,
+  resetSuperAdminAttempts,
+} from './src/lib/superAdminRateLimit';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -93,7 +99,6 @@ function createRateLimiter(bucketName: string, maxRequests: number, windowMs: nu
   };
 }
 
-const adminLoginLimiter = createRateLimiter('admin_login', 5, 15 * 60 * 1000); // 5 tentatives / 15 min
 const generalApiLimiter = createRateLimiter('api_general', 120, 60 * 1000); // 120 req / min
 
 // Appliquer le limiteur général sur toutes les requêtes API
@@ -733,13 +738,13 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
   return next();
 }
 
-// Connexion Super Admin avec limitation anti-bruteforce stricte
-app.post('/api/admin/login', adminLoginLimiter, (req: Request, res: Response) => {
+// Connexion Super Admin avec limitation anti-bruteforce 3 tentatives -> blocage 5 min
+app.post('/api/admin/login', async (req: Request, res: Response) => {
   const { email, password } = req.body || {};
-  const expectedEmail = process.env.SUPER_ADMIN_EMAIL || '';
+  const expectedEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
   const expectedPassword = process.env.SUPER_ADMIN_PASSWORD || '';
 
-  if (!email || !password) {
+  if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
     return res.status(400).json({ success: false, error: 'Email et mot de passe requis' });
   }
 
@@ -748,10 +753,28 @@ app.post('/api/admin/login', adminLoginLimiter, (req: Request, res: Response) =>
     return res.status(500).json({ success: false, error: 'Configuration serveur incomplète' });
   }
 
-  const isEmailMatch = safeStringCompare(email.toLowerCase(), expectedEmail.toLowerCase());
+  const cleanEmail = email.trim().toLowerCase();
+  const clientIp = extractClientIp(req);
+
+  // 1. Vérifier d'abord si locked_until > now() pour cet email OU cette IP
+  const lockCheck = await checkSuperAdminLockStatus(cleanEmail, clientIp);
+  if (lockCheck.locked) {
+    res.setHeader('Retry-After', String(lockCheck.remainingSeconds));
+    return res.status(429).json({
+      success: false,
+      locked: true,
+      lockedUntil: lockCheck.lockedUntil,
+      remainingSeconds: lockCheck.remainingSeconds,
+      remainingMinutes: lockCheck.remainingMinutes,
+      error: lockCheck.message,
+    });
+  }
+
+  const isEmailMatch = safeStringCompare(cleanEmail, expectedEmail);
   const isPassMatch = safeStringCompare(password, expectedPassword);
 
   if (isEmailMatch && isPassMatch) {
+    await resetSuperAdminAttempts(cleanEmail, clientIp);
     // Génération d'un token aléatoire cryptographiquement fort (256 bits)
     const token = 'admin_sec_' + crypto.randomBytes(32).toString('hex');
     const now = Date.now();
@@ -769,7 +792,26 @@ app.post('/api/admin/login', adminLoginLimiter, (req: Request, res: Response) =>
     });
   }
 
-  return res.status(401).json({ success: false, error: 'Email ou mot de passe incorrect' });
+  const failRes = await recordSuperAdminFailedAttempt(cleanEmail, clientIp);
+  if (failRes.locked) {
+    res.setHeader('Retry-After', String(failRes.remainingSeconds));
+    return res.status(429).json({
+      success: false,
+      locked: true,
+      lockedUntil: failRes.lockedUntil,
+      remainingSeconds: failRes.remainingSeconds,
+      remainingMinutes: failRes.remainingMinutes,
+      attemptsLeft: 0,
+      error: failRes.message,
+    });
+  }
+
+  return res.status(401).json({
+    success: false,
+    locked: false,
+    attemptsLeft: failRes.attemptsLeft,
+    error: failRes.message,
+  });
 });
 
 app.post('/api/admin/verify', (req: Request, res: Response) => {
