@@ -29,6 +29,7 @@ import {
   parseDecimalInput,
 } from '../lib/accord';
 import { logAction } from '../lib/historique';
+import { logAuditEvent } from '../lib/auditLogs';
 import { BoutonRetour } from './BoutonRetour';
 import { supabase } from '../lib/supabase';
 import { getActiveBoutiqueId } from '../lib/deviceAuth';
@@ -849,6 +850,17 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
         montant,
       });
 
+      logAuditEvent({
+        boutique_id: currentBtqId,
+        patron_id: resolvedMainId,
+        employe_id: currentUser.role !== 'patron' ? currentUser.id : null,
+        employe_nom: currentUser.nom,
+        employe_role: currentUser.role,
+        action: 'depense_creee',
+        details: `Dépense ${newDepense.type} : ${newDepense.description || 'Sans détail'}`,
+        montant,
+      });
+
       speakFrench(`Dépense de ${formatMontantExactFr(montant)} francs enregistrée pour ${typeDepense}.`);
       setFeedback('Dépense enregistrée !');
 
@@ -1015,6 +1027,17 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
         montant,
       });
 
+      logAuditEvent({
+        boutique_id: currentBtqId,
+        patron_id: resolvedMainId,
+        employe_id: currentUser.role !== 'patron' ? currentUser.id : null,
+        employe_nom: currentUser.nom,
+        employe_role: currentUser.role,
+        action: 'achat_marchandise_cree',
+        details: `Achat de Marchandise : ${cleanNom}${cleanNote ? ` — ${cleanNote}` : ''}`,
+        montant,
+      });
+
       speakFrench(`Achat de marchandise de ${formatMontantExactFr(montant)} francs enregistré.`);
       setFeedback(`Achat de Marchandise (${formatCaisseFcfa(montant)}) enregistré !`);
 
@@ -1174,6 +1197,17 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
         employe_nom: currentUser.nom,
         action_type: 'apport_patron',
         description: `Apport Patron +${formatCaisseFcfa(montant)}${cleanNote ? ` (${cleanNote})` : ''}`,
+        montant,
+      });
+
+      logAuditEvent({
+        boutique_id: currentBtqId,
+        patron_id: resolvedMainId,
+        employe_id: null,
+        employe_nom: currentUser.nom,
+        employe_role: currentUser.role,
+        action: 'apport_patron_cree',
+        details: `Apport Patron +${formatCaisseFcfa(montant)}${cleanNote ? ` (${cleanNote})` : ''}`,
         montant,
       });
 
@@ -1599,6 +1633,17 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
         qui: currentUser.nom,
         action_type: 'suppression',
         description: `Annulation vente ${formatQtyFr(vente.qte)}x ${vente.produit_nom} (${formatMontantExactFr(vente.montant_total)}F). Motif: Annulation erreur de saisie`,
+        montant: vente.montant_total,
+      });
+
+      logAuditEvent({
+        boutique_id: currentBtqId,
+        patron_id: resolvedMainId,
+        employe_id: currentUser.role !== 'patron' ? currentUser.id : null,
+        employe_nom: currentUser.nom,
+        employe_role: currentUser.role,
+        action: 'vente_supprimee',
+        details: `Vente annulée : ${formatQtyFr(vente.qte)}x ${vente.produit_nom} (${formatMontantExactFr(vente.montant_total)}F)`,
         montant: vente.montant_total,
       });
 

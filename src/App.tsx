@@ -1917,7 +1917,7 @@ export default function App() {
               onDataRefresh={() => loadDatabase({ force: true })}
             />
           )}
-          {(activeTab === 'stock' || activeTab === 'ajouter') && currentUser && (currentUser.role === 'patron' || isGerantRole(currentUser.role)) && <StockScreen patron={patron} products={products} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
+          {(activeTab === 'stock' || activeTab === 'ajouter') && currentUser && (currentUser.role === 'patron' || isGerantRole(currentUser.role)) && <StockScreen patron={patron} products={products} currentUserName={currentUser.nom} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
           {activeTab === 'employes' && currentUser && currentUser.role === 'patron' && <EmployesScreen patron={patron} employes={employes} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
           {activeTab === 'ambassadrice' && currentUser && currentUser.role === 'patron' && <AmbassadriceScreen patron={patron} parrainages={parrainages} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onPreviewInvite={(slug) => setPreviewInviteSlug(slug)} />}
           {activeTab === 'historique' && currentUser && (currentUser.role === 'patron' || isGerantRole(currentUser.role)) && (

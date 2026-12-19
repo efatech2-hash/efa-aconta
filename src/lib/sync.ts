@@ -229,13 +229,18 @@ export async function processSyncQueue(): Promise<{ syncedCount: number; errors:
               montant: payloadData.montant ?? null,
               created_at: payloadData.created_at || new Date().toISOString(),
             };
+          } else if (item.table_name === 'presences' || item.table_name === 'audit_logs') {
+            delete payloadData.synced;
           }
         }
 
         const table = supabase.from(item.table_name);
         let queryPromise: any;
 
-        if (item.action === 'insert' || (item.action === 'update' && item.table_name === 'credits')) {
+        if (
+          item.action === 'insert' ||
+          (item.action === 'update' && (item.table_name === 'credits' || item.table_name === 'presences'))
+        ) {
           // RÈGLE 4 : Toujours .upsert(data, { onConflict: 'id' })
           queryPromise = table.upsert(payloadData, { onConflict: 'id' });
         } else if (item.action === 'update') {

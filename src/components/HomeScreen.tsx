@@ -25,6 +25,7 @@ import type { Patron, CurrentUser } from '../lib/types';
 import { getAccord, getEmployeRoleLabel, isCaissierRole, isGerantRole } from '../lib/accord';
 import { getRemainingTrialDays, isSubscriptionExpired, hasAccess } from '../lib/checkLimits';
 import { isProActive } from '../lib/mesBoutiques';
+import { PointageButton } from './PointageButton';
 
 interface HomeScreenProps {
   patron: Patron;
@@ -594,6 +595,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       ) : isGerant ? (
         /* CAS 1B : HOME GÉRANT(E) - VENDRE, MON ARGENT, STOCK & ARTICLES, HISTORIQUE */
         <div className="space-y-4">
+          <PointageButton patron={patron} currentUser={currentUser} />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* 1. VENDRE vert */}
             <button
@@ -711,6 +713,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       ) : (
         /* CAS 2 : HOME VENDEUSE / VENDEUR - SEULEMENT 2 BOUTONS + SECTIONS CADENAS */
         <div className="space-y-4">
+          <PointageButton patron={patron} currentUser={currentUser} />
           <div className="grid grid-cols-1 gap-4">
             {/* 1. VENDRE vert */}
             <button

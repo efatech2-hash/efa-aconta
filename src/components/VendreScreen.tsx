@@ -32,6 +32,7 @@ import {
 } from '../lib/accord';
 import { VocalInput } from './VocalInput';
 import { logAction } from '../lib/historique';
+import { logAuditEvent } from '../lib/auditLogs';
 import { BoutonRetour } from './BoutonRetour';
 import { isBoutiquePro } from '../lib/checkLimits';
 import { supabase } from '../lib/supabase';
@@ -946,6 +947,17 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
               montant: totalSnapshot,
             }).catch(console.error)
           );
+
+          logAuditEvent({
+            boutique_id: activeBoutiqueId,
+            patron_id: mainPatronId,
+            employe_id: currentUser.role === 'patron' ? null : currentUser.id,
+            employe_nom: currentUser.prenom || currentUser.nom,
+            employe_role: currentUser.role,
+            action: 'vente_creee',
+            details: saleDescription,
+            montant: totalSnapshot,
+          });
 
           await Promise.allSettled(postWriteTasks);
           if (onSilentRefresh) {

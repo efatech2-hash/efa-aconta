@@ -287,17 +287,17 @@ async function runTests() {
   });
   assert(resCrossBoutique.matched === false && resCrossBoutique.reason === 'wrong_boutique', 'Employé de Boutique 2 REFUSÉ sur Boutique Principale');
 
-  // Vérification protection 5 erreurs -> blocage 15 min préservée
-  resetFailedAttempts();
-  let bf = checkBruteForceStatus();
+  // Vérification protection 5 erreurs -> blocage 5 min par Boutique + Employé
+  resetFailedAttempts('btq_main_1', 'emp_afi_1');
+  let bf = checkBruteForceStatus('btq_main_1', 'emp_afi_1');
   assert(!bf.isLocked && bf.attemptsLeft === 5, 'Compteur brute-force initialisé à 5 essais');
   for (let i = 1; i <= 4; i++) {
-    bf = registerFailedAttempt();
+    bf = registerFailedAttempt('btq_main_1', 'emp_afi_1');
     assert(!bf.isLocked && bf.attemptsLeft === 5 - i, `Essai ${i}/5 refusé, reste ${5 - i}`);
   }
-  bf = registerFailedAttempt();
-  assert(bf.isLocked && bf.remainingSeconds >= 14 * 60, '5ème erreur déclenche le blocage 15 minutes');
-  resetFailedAttempts();
+  bf = registerFailedAttempt('btq_main_1', 'emp_afi_1');
+  assert(bf.isLocked && bf.remainingSeconds >= 4 * 60 && bf.remainingSeconds <= 5 * 60, '5ème erreur déclenche le blocage 5 minutes');
+  resetFailedAttempts('btq_main_1', 'emp_afi_1');
 
   console.log('\n🎉 TOUS LES TESTS BUG 1 & BUG 2 ONT RÉUSSI (4/4) !\n');
 }

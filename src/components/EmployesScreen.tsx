@@ -18,14 +18,22 @@ import {
   AlertTriangle,
   Pencil,
   X,
+  Clock,
+  ShieldCheck,
+  Unlock,
 } from 'lucide-react';
 import type { Patron, Employe, Genre, EmployeRole } from '../lib/types';
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
-import { hashPin } from '../lib/security';
+import { hashPin, checkBruteForceStatus, resetFailedAttempts } from '../lib/security';
+import { logAuditEvent } from '../lib/auditLogs';
+import { getActiveBoutiqueId } from '../lib/deviceAuth';
 import { speakFrench } from '../lib/speech';
 import { getAccord, getEmployeRoleLabel, normalizeEmployeRole } from '../lib/accord';
 import { BoutonRetour } from './BoutonRetour';
+import { PresencesTab } from './PresencesTab';
+import { JournalModal } from './JournalModal';
+import { DEFAULT_HEURE_ARRIVEE_NORMALE, normalizeHeureArriveeNormale } from '../lib/presences';
 import {
   takePhotoFromCamera,
   pickPhotoFromGallery,
@@ -71,8 +79,13 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
   const [showAddConfirmPin, setShowAddConfirmPin] = useState(false);
   const [showPatronPin, setShowPatronPin] = useState(false);
   const [genre, setGenre] = useState<Genre>('femme'); // Genre obligatoire
-  const [roleEmploye, setRoleEmploye] = useState<EmployeRole>('vendeur'); // Caissier ou Vendeur (pas de Gérant)
+  const [roleEmploye, setRoleEmploye] = useState<EmployeRole>('vendeur'); // Vendeur / Caissier / Gérant
   const [autoriserNegociation, setAutoriserNegociation] = useState<boolean>(false); // Défaut décoché
+  const [heureArriveeNormale, setHeureArriveeNormale] = useState<string>(DEFAULT_HEURE_ARRIVEE_NORMALE);
+  const [activeEmployesTab, setActiveEmployesTab] = useState<'equipe' | 'presences'>('equipe');
+  const [showJournalModal, setShowJournalModal] = useState(false);
+  const [pinUnlockTick, setPinUnlockTick] = useState(0);
+  const activeBoutiqueId = getActiveBoutiqueId(patron);
   const [photoUrl, setPhotoUrl] = useState<string | undefined>(undefined); // Photo optionnelle
   const [isLoading, setIsLoading] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -163,6 +176,8 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
               pin_hash: emp.pin_hash || '',
               pin_code: emp.code_pin || emp.pin_code,
               code_pin: emp.code_pin || emp.pin_code,
+              autoriser_negociation: Boolean(emp.autoriser_negociation),
+              heure_arrivee_normale: normalizeHeureArriveeNormale(emp.heure_arrivee_normale),
               created_at: emp.created_at || new Date().toISOString(),
             };
             await db.employes.put(mappedEmp);
@@ -188,6 +203,7 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
   // MODIF 6: Édition du nom employé
   const [editingEmp, setEditingEmp] = useState<Employe | null>(null);
   const [editEmpNom, setEditEmpNom] = useState('');
+  const [editEmpHeureNormale, setEditEmpHeureNormale] = useState(DEFAULT_HEURE_ARRIVEE_NORMALE);
 
   const accord = getAccord(patron.genre);
   const currentPlan = isPro ? 'pro' : (patron.subscription_status || 'trial');
@@ -306,6 +322,7 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
         photo_url: photoUrl,
         role: roleEmploye,
         autoriser_negociation: autoriserNegociation,
+        heure_arrivee_normale: normalizeHeureArriveeNormale(heureArriveeNormale),
         subscription_status: patron.subscription_status || 'trial',
         created_at: new Date().toISOString(),
       };
@@ -330,6 +347,7 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
           photo_url: newEmploye.photo_url || null,
           role: newEmploye.role,
           autoriser_negociation: Boolean(newEmploye.autoriser_negociation),
+          heure_arrivee_normale: newEmploye.heure_arrivee_normale,
           subscription_status: newEmploye.subscription_status,
           created_at: newEmploye.created_at,
         };
@@ -338,9 +356,17 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
           empErr &&
           (empErr.code === 'PGRST204' ||
             empErr.code === '42703' ||
-            String(empErr.message || '').includes('autoriser_negociation'))
+            String(empErr.message || '').includes('autoriser_negociation') ||
+            String(empErr.message || '').includes('heure_arrivee_normale'))
         ) {
-          delete insertPayload.autoriser_negociation;
+          if (String(empErr.message || '').includes('heure_arrivee_normale')) {
+            delete insertPayload.heure_arrivee_normale;
+          } else if (String(empErr.message || '').includes('autoriser_negociation')) {
+            delete insertPayload.autoriser_negociation;
+          } else {
+            delete insertPayload.autoriser_negociation;
+            delete insertPayload.heure_arrivee_normale;
+          }
           const retry = await supabase.from('employes').insert([insertPayload]);
           empErr = retry.error;
         }
@@ -367,6 +393,16 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
         description: `Création du compte employé ${newEmploye.nom} (${createdRoleLabel}) par Patron`,
       }).catch(console.error);
 
+      logAuditEvent({
+        boutique_id: activeBoutiqueId,
+        patron_id: mainStoreId || patron.id,
+        employe_id: null,
+        employe_nom: patron.nom,
+        employe_role: 'patron',
+        action: 'employe_cree',
+        details: `Employé créé : ${newEmploye.nom} (${createdRoleLabel})`,
+      });
+
       speakFrench(`${createdRoleLabel} ${newEmploye.nom} ajouté(e) avec succès !`);
       setFeedback(`${createdRoleLabel} "${newEmploye.nom}" ajouté(e) avec succès.`);
 
@@ -378,6 +414,7 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
       setConfirmPin('');
       setRoleEmploye('vendeur');
       setAutoriserNegociation(false);
+      setHeureArriveeNormale(DEFAULT_HEURE_ARRIVEE_NORMALE);
       setPhotoUrl(undefined);
       onRefresh();
     } catch (err) {
@@ -424,6 +461,16 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
         description: `${isCurrentlyBlocked ? 'Déblocage' : 'Blocage'} du compte de ${emp.nom} par Patron`,
       }).catch(console.error);
 
+      logAuditEvent({
+        boutique_id: activeBoutiqueId,
+        patron_id: mainStoreId || patron.id,
+        employe_id: null,
+        employe_nom: patron.nom,
+        employe_role: 'patron',
+        action: isCurrentlyBlocked ? 'employe_debloque' : 'employe_bloque',
+        details: `${isCurrentlyBlocked ? 'Déblocage' : 'Blocage'} du compte employé : ${emp.nom}`,
+      });
+
       if (isCurrentlyBlocked) {
         speakFrench(`Compte de ${emp.nom} débloqué avec succès.`);
         setFeedback(`Compte de ${emp.nom} débloqué.`);
@@ -460,6 +507,15 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
       }
       await db.employes.update(emp.id, { autoriser_negociation: nextVal });
       await queueSyncItem('employes', 'update', emp.id, { autoriser_negociation: nextVal });
+      logAuditEvent({
+        boutique_id: activeBoutiqueId,
+        patron_id: mainStoreId || patron.id,
+        employe_id: null,
+        employe_nom: patron.nom,
+        employe_role: 'patron',
+        action: 'employe_modifie',
+        details: `Négociation ${nextVal ? 'autorisée' : 'désactivée'} pour ${emp.nom}`,
+      });
       setFeedback(
         nextVal
           ? `Négociation de prix autorisée pour ${emp.nom}.`
@@ -490,6 +546,16 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
         description: `Suppression définitive du compte employé ${emp.nom} par Patron`,
       }).catch(console.error);
 
+      logAuditEvent({
+        boutique_id: activeBoutiqueId,
+        patron_id: mainStoreId || patron.id,
+        employe_id: null,
+        employe_nom: patron.nom,
+        employe_role: 'patron',
+        action: 'employe_supprime',
+        details: `Suppression de l'employé : ${emp.nom}`,
+      });
+
       speakFrench(`Accès supprimé pour ${emp.nom}.`);
       setFeedback(`Employé(e) "${emp.nom}" licencié(e) et accès supprimé.`);
       setEmployeToDelete(null);
@@ -505,29 +571,58 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
     e.preventDefault();
     if (!editingEmp || !editEmpNom.trim()) return;
     const newNom = editEmpNom.trim();
+    const newHeureNormale = normalizeHeureArriveeNormale(editEmpHeureNormale);
     const oldNom = editingEmp.nom;
     try {
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         try {
-          await supabase.from('employes').update({
+          const updatePayload: Record<string, any> = {
             nom: newNom,
+            heure_arrivee_normale: newHeureNormale,
             boutique_id: mainStoreId || patron.id,
-          }).eq('id', editingEmp.id);
+          };
+          const { error: uErr } = await supabase.from('employes').update(updatePayload).eq('id', editingEmp.id);
+          if (
+            uErr &&
+            (uErr.code === 'PGRST204' ||
+              uErr.code === '42703' ||
+              String(uErr.message || '').includes('heure_arrivee_normale'))
+          ) {
+            delete updatePayload.heure_arrivee_normale;
+            await supabase.from('employes').update(updatePayload).eq('id', editingEmp.id);
+          }
         } catch (sErr) {
           console.warn('[EmployesScreen] Note update nom Supabase:', sErr);
         }
       }
-      await db.employes.update(editingEmp.id, { nom: newNom });
-      await queueSyncItem('employes', 'update', editingEmp.id, { nom: newNom, boutique_id: mainStoreId || patron.id });
+      await db.employes.update(editingEmp.id, {
+        nom: newNom,
+        heure_arrivee_normale: newHeureNormale,
+      });
+      await queueSyncItem('employes', 'update', editingEmp.id, {
+        nom: newNom,
+        heure_arrivee_normale: newHeureNormale,
+        boutique_id: mainStoreId || patron.id,
+      });
 
       logAction({
         patron_id: patron.id,
         action_type: 'modif_stock',
-        description: `Modification du nom de l'employé : "${oldNom}" renommé en "${newNom}"`,
+        description: `Modification employé : "${oldNom}" → "${newNom}" (heure prévue ${newHeureNormale})`,
       }).catch(console.error);
 
-      speakFrench(`Nom de l'employé mis à jour en ${newNom}`);
-      setFeedback(`Employé "${newNom}" renommé avec succès.`);
+      logAuditEvent({
+        boutique_id: activeBoutiqueId,
+        patron_id: mainStoreId || patron.id,
+        employe_id: null,
+        employe_nom: patron.nom,
+        employe_role: 'patron',
+        action: 'employe_modifie',
+        details: `Modification employé : "${oldNom}" → "${newNom}" (heure prévue ${newHeureNormale})`,
+      });
+
+      speakFrench(`Profil de ${newNom} mis à jour`);
+      setFeedback(`Employé "${newNom}" mis à jour avec succès.`);
       setEditingEmp(null);
       setEditEmpNom('');
       onRefresh();
@@ -566,6 +661,54 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
           <span>{feedback}</span>
         </div>
       )}
+
+      {/* Onglets : Équipe | Présences + petit bouton Journal (Patron uniquement) */}
+      <div className="flex items-stretch gap-2">
+        <div className="flex-1 grid grid-cols-2 gap-2 p-1.5 bg-gray-100 rounded-2xl border border-gray-200">
+          <button
+            type="button"
+            onClick={() => setActiveEmployesTab('equipe')}
+            className={`min-h-[46px] px-4 py-2 rounded-xl font-black text-sm flex items-center justify-center gap-2 transition cursor-pointer ${
+              activeEmployesTab === 'equipe'
+                ? 'bg-white text-[#6C5CE7] shadow-sm border border-purple-200'
+                : 'text-gray-600 hover:text-gray-900'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>Équipe</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveEmployesTab('presences')}
+            className={`min-h-[46px] px-4 py-2 rounded-xl font-black text-sm flex items-center justify-center gap-2 transition cursor-pointer ${
+              activeEmployesTab === 'presences'
+                ? 'bg-white text-[#00B894] shadow-sm border border-emerald-200'
+                : 'text-gray-600 hover:text-gray-900'
+            }`}
+          >
+            <Clock className="w-4 h-4" />
+            <span>Présences</span>
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowJournalModal(true)}
+          className="px-3.5 py-2 rounded-2xl bg-[#1E3A8A]/10 hover:bg-[#1E3A8A]/20 border border-[#1E3A8A]/30 text-[#1E3A8A] font-black text-xs inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0"
+          title="Journal sécurité et caisse (lecture seule)"
+        >
+          <ShieldCheck className="w-4 h-4" />
+          <span>Journal</span>
+        </button>
+      </div>
+
+      {showJournalModal && (
+        <JournalModal patron={patron} onClose={() => setShowJournalModal(false)} />
+      )}
+
+      {activeEmployesTab === 'presences' ? (
+        <PresencesTab patron={patron} employes={employes} />
+      ) : (
+        <>
 
       {/* Explication sécurité RLS */}
       <div className="bg-purple-50 border-2 border-purple-200 rounded-3xl p-5">
@@ -669,12 +812,14 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
             </div>
           </div>
 
-          {/* Cartes employés avec Code PIN visible + Boutons Bloquer & Supprimer */}
+          {/* Cartes employés avec Code PIN visible + Boutons Débloquer PIN (si verrouillé), Bloquer & Supprimer */}
           {employes.map((emp) => {
             const empAccord = getAccord(emp.genre);
             const isBlocked = emp.is_blocked || emp.status === 'blocked' || emp.is_active === false;
             const isPinShown = visiblePins[emp.id] || false;
             const displayPin = emp.code_pin || emp.pin_code || '';
+            const pinLockStatus = pinUnlockTick >= 0 ? checkBruteForceStatus(activeBoutiqueId, emp.id) : null;
+            const isPinBruteLocked = Boolean(pinLockStatus?.isLocked);
 
             return (
               <div
@@ -713,9 +858,10 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
                         onClick={() => {
                           setEditingEmp(emp);
                           setEditEmpNom(emp.nom);
+                          setEditEmpHeureNormale(normalizeHeureArriveeNormale(emp.heure_arrivee_normale));
                         }}
                         className="p-1 rounded-lg text-blue-600 hover:text-blue-800 hover:bg-blue-50 transition cursor-pointer"
-                        title="Modifier le nom de l'employé"
+                        title="Modifier l'employé"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
@@ -732,7 +878,7 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
                     </div>
 
                     <p className="text-xs font-bold text-gray-500">
-                      {getEmployeRoleLabel(emp.role, emp.genre)} • {emp.phone_full || emp.telephone}
+                      {getEmployeRoleLabel(emp.role, emp.genre)} • {emp.phone_full || emp.telephone} • Arrivée prévue : {normalizeHeureArriveeNormale(emp.heure_arrivee_normale).replace(':', 'h')}
                     </p>
 
                     {/* EN DESSOUS DU NOM: Vrai Code PIN + icône œil */}
@@ -766,8 +912,33 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
                   </div>
                 </div>
 
-                {/* 2 BOUTONS À DROITE : BLOQUER (orange) + SUPPRIMER (rouge) */}
-                <div className="flex items-center gap-2 self-end sm:self-center">
+                {/* BOUTONS À DROITE : DÉBLOQUER PIN (si bloqué 5 min) + BLOQUER (orange) + SUPPRIMER (rouge) */}
+                <div className="flex flex-wrap items-center gap-2 self-end sm:self-center">
+                  {isPinBruteLocked && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetFailedAttempts(activeBoutiqueId, emp.id);
+                        setPinUnlockTick((t) => t + 1);
+                        logAuditEvent({
+                          boutique_id: activeBoutiqueId,
+                          patron_id: mainStoreId || patron.id,
+                          employe_id: null,
+                          employe_nom: patron.nom,
+                          employe_role: 'patron',
+                          action: 'pin_debloque_patron',
+                          details: `PIN débloqué manuellement par le Patron pour ${emp.nom}`,
+                        });
+                        speakFrench(`Code PIN de ${emp.nom} débloqué.`);
+                        setFeedback(`Code PIN de ${emp.nom} débloqué immédiatement.`);
+                      }}
+                      className="btn min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs inline-flex items-center justify-center gap-1.5 shadow transition active:scale-95 cursor-pointer"
+                      title="Débloquer le code PIN bloqué après 5 erreurs"
+                    >
+                      <Unlock className="w-4 h-4" />
+                      <span>Débloquer PIN</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleToggleBlockEmploye(emp)}
@@ -918,6 +1089,24 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
               </span>
             </div>
           </label>
+
+          {/* Heure d'arrivée normale (défaut 08:00) pour calcul automatique du retard */}
+          <div className="p-3.5 rounded-2xl bg-gray-50 border-2 border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <span className="block text-sm font-black text-gray-900">
+                Heure d&apos;arrivée normale
+              </span>
+              <span className="block text-xs font-bold text-gray-500">
+                Sert à afficher les retards en rouge dans Présences (défaut 08h00)
+              </span>
+            </div>
+            <input
+              type="time"
+              value={heureArriveeNormale}
+              onChange={(e) => setHeureArriveeNormale(e.target.value)}
+              className="w-full sm:w-36 text-lg font-black text-center p-2.5 rounded-xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-white text-gray-900"
+            />
+          </div>
 
           {/* PHOTO PROFIL OPTIONNELLE : CAPACITOR IN-APP CAMERA SANS RESET APP */}
           <div className="flex items-center gap-3 py-1">
@@ -1148,6 +1337,19 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-black uppercase text-gray-500 mb-1">
+                  Heure d&apos;arrivée normale :
+                </label>
+                <input
+                  type="time"
+                  required
+                  value={editEmpHeureNormale}
+                  onChange={(e) => setEditEmpHeureNormale(e.target.value)}
+                  className="w-full text-lg font-black p-3.5 rounded-2xl border-2 border-gray-300 focus:border-blue-600 focus:outline-none bg-gray-50 text-gray-900"
+                />
+              </div>
+
               <div className="flex items-center gap-2 pt-2">
                 <button
                   type="button"
@@ -1166,6 +1368,8 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
             </form>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

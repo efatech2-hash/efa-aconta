@@ -1,7 +1,14 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Lock, Shield, User, Delete, Check, AlertCircle, ArrowRight, RefreshCw, KeyRound } from 'lucide-react';
 import type { Patron, Employe, CurrentUser } from '../lib/types';
-import { verifyUserPinForBoutique, checkBruteForceStatus, registerFailedAttempt, resetFailedAttempts } from '../lib/security';
+import {
+  verifyUserPinForBoutique,
+  checkBruteForceStatus,
+  registerFailedAttempt,
+  resetFailedAttempts,
+  PIN_LOCKOUT_MESSAGE,
+} from '../lib/security';
+import { logAuditEvent, formatAuditHourLome } from '../lib/auditLogs';
 import { speakFrench } from '../lib/speech';
 import { getEmployeRoleLabel, normalizeEmployeRole } from '../lib/accord';
 import { supabase } from '../lib/supabase';
@@ -89,15 +96,21 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
   const [isSwitching, setIsSwitching] = useState(false);
-  const [bruteForceInfo, setBruteForceInfo] = useState(() => checkBruteForceStatus());
+  const [bruteForceInfo, setBruteForceInfo] = useState(() =>
+    checkBruteForceStatus(activeBoutiqueId, selectedUser.id)
+  );
+
+  useEffect(() => {
+    setBruteForceInfo(checkBruteForceStatus(activeBoutiqueId, selectedUser.id));
+  }, [activeBoutiqueId, selectedUser.id]);
 
   useEffect(() => {
     if (!bruteForceInfo.isLocked) return;
     const timer = setInterval(() => {
-      setBruteForceInfo(checkBruteForceStatus());
+      setBruteForceInfo(checkBruteForceStatus(activeBoutiqueId, selectedUser.id));
     }, 1000);
     return () => clearInterval(timer);
-  }, [bruteForceInfo.isLocked]);
+  }, [bruteForceInfo.isLocked, activeBoutiqueId, selectedUser.id]);
 
   // Garder la photo et le nom à jour dès que Supabase recharge patron / employés
   useEffect(() => {
@@ -148,11 +161,10 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   const verifyEnteredPin = useCallback(
     async (pinToVerify: string) => {
       if (pinToVerify.length !== 4) return;
-      const bfStatus = checkBruteForceStatus();
+      const bfStatus = checkBruteForceStatus(activeBoutiqueId, selectedUser.id);
       setBruteForceInfo(bfStatus);
       if (bfStatus.isLocked) {
-        const mins = Math.ceil(bfStatus.remainingSeconds / 60);
-        setErrorMsg(`Trop d'essais incorrects. Réessaie dans ${mins} min.`);
+        setErrorMsg(PIN_LOCKOUT_MESSAGE);
         setEnteredPin('');
         return;
       }
@@ -242,9 +254,18 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
         const isMatch = verification.matched;
 
         if (isMatch) {
-          resetFailedAttempts();
-          setBruteForceInfo(checkBruteForceStatus());
+          resetFailedAttempts(activeBoutiqueId, selectedUser.id);
+          setBruteForceInfo(checkBruteForceStatus(activeBoutiqueId, selectedUser.id));
           localStorage.setItem('efa_aconta_locked', 'false');
+          logAuditEvent({
+            boutique_id: activeBoutiqueId,
+            patron_id: mainPatronId,
+            employe_id: selectedUser.role === 'patron' ? null : selectedUser.id,
+            employe_nom: selectedUser.nom,
+            employe_role: selectedUser.role,
+            action: 'connexion_reussie',
+            details: `Connexion réussie, Boutique ${patron.nom_boutique || activeBoutiqueId}, ${selectedUser.nom}, ${formatAuditHourLome()}`,
+          });
           const unlockedUser: CurrentUser = {
             id: selectedUser.id,
             nom: selectedUser.nom,
@@ -289,18 +310,27 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 
           onUnlock(unlockedUser);
         } else {
-          const bfUpdate = registerFailedAttempt();
+          const bfUpdate = registerFailedAttempt(activeBoutiqueId, selectedUser.id);
           setBruteForceInfo(bfUpdate);
+          logAuditEvent({
+            boutique_id: activeBoutiqueId,
+            patron_id: mainPatronId,
+            employe_id: selectedUser.role === 'patron' ? null : selectedUser.id,
+            employe_nom: selectedUser.nom,
+            employe_role: selectedUser.role,
+            action: 'pin_faux',
+            details: `PIN faux, Boutique ${patron.nom_boutique || activeBoutiqueId}, Employé ${selectedUser.nom}, ${formatAuditHourLome()}`,
+          });
           try {
             if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
               navigator.vibrate(200);
             }
           } catch {}
           if (bfUpdate.isLocked) {
-            setErrorMsg('5 erreurs ! Caisse bloquée pendant 15 minutes.');
-            speakFrench('Trop de codes incorrects. Caisse bloquée 15 minutes.');
+            setErrorMsg(PIN_LOCKOUT_MESSAGE);
+            speakFrench(PIN_LOCKOUT_MESSAGE);
           } else {
-            setErrorMsg(`Code PIN incorrect. Plus que ${bfUpdate.attemptsLeft} essai(s) !`);
+            setErrorMsg('Code incorrect');
           }
           setEnteredPin('');
         }

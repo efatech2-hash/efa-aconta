@@ -11,6 +11,7 @@ export interface CurrentUser {
   genre: Genre;
   photo_url?: string;
   autoriser_negociation?: boolean;
+  heure_arrivee_normale?: string;
 }
 
 export interface Patron {
@@ -94,6 +95,7 @@ export interface Employe {
   photo_url?: string;
   role: 'vendeuse' | 'vendeur' | 'caissier' | 'gerant';
   autoriser_negociation?: boolean; // Patron autorise la négociation du prix dans le panier (défaut false)
+  heure_arrivee_normale?: string; // Ex: "08:00" (défaut "08:00") pour calcul du retard
   subscription_status?: SubscriptionStatus; // Suit automatiquement l'abonnement du patron
   created_at: string;
 }
@@ -308,4 +310,41 @@ export interface BoutiqueRecord {
   maxBoutiques?: number;
   is_active: boolean;
   created_at: string;
+}
+
+export type PresenceStatut =
+  | 'en_boutique'
+  | 'pas_encore_arrive'
+  | 'parti'
+  | 'depart_manquant';
+
+export interface Presence {
+  id: string;
+  patron_id: string;
+  boutique_id: string;
+  employe_id: string;
+  employe_nom: string;
+  date: string; // Format YYYY-MM-DD (fuseau Africa/Lome)
+  heure_arrivee?: string | null; // ISO timestamp
+  heure_depart?: string | null; // ISO timestamp
+  heures_travaillees?: string | null; // Format "10h04"
+  statut: PresenceStatut;
+  corrige_par_patron: boolean;
+  synced?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  boutique_id: string;
+  patron_id?: string | null;
+  employe_id?: string | null;
+  employe_nom: string;
+  employe_role: string;
+  action: string;
+  details: string;
+  montant?: number | null;
+  created_at: string;
+  synced?: boolean;
 }

@@ -1,7 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { Crown, Lock, User, AlertTriangle, Delete, Ban, Check } from 'lucide-react';
 import type { Patron, Employe, CurrentUser } from '../lib/types';
-import { verifyUserPinForBoutique, checkBruteForceStatus, registerFailedAttempt, resetFailedAttempts } from '../lib/security';
+import {
+  verifyUserPinForBoutique,
+  checkBruteForceStatus,
+  registerFailedAttempt,
+  resetFailedAttempts,
+  PIN_LOCKOUT_MESSAGE,
+} from '../lib/security';
+import { logAuditEvent, formatAuditHourLome } from '../lib/auditLogs';
 import { speakFrench } from '../lib/speech';
 import { getAccord, getEmployeRoleLabel, normalizeEmployeRole } from '../lib/accord';
 import { logAction } from '../lib/historique';
@@ -49,16 +56,23 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
   const [enteredPin, setEnteredPin] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isChecking, setIsChecking] = useState(false);
-  const [bruteForceInfo, setBruteForceInfo] = useState(checkBruteForceStatus());
+  const [bruteForceInfo, setBruteForceInfo] = useState(() =>
+    checkBruteForceStatus(activeBoutiqueId, currentUser?.id)
+  );
 
-  // Timer for brute-force lock countdown
+  // Met à jour le statut anti brute-force pour le profil sélectionné uniquement
   useEffect(() => {
     if (!isOpen) return;
+    if (!selectedCandidate) {
+      setBruteForceInfo({ isLocked: false, remainingSeconds: 0, attemptsLeft: 5, failedAttempts: 0 });
+      return;
+    }
+    setBruteForceInfo(checkBruteForceStatus(activeBoutiqueId, selectedCandidate.id));
     const interval = setInterval(() => {
-      setBruteForceInfo(checkBruteForceStatus());
+      setBruteForceInfo(checkBruteForceStatus(activeBoutiqueId, selectedCandidate.id));
     }, 1000);
     return () => clearInterval(interval);
-  }, [isOpen]);
+  }, [isOpen, activeBoutiqueId, selectedCandidate]);
 
   if (!isOpen) return null;
 
@@ -75,10 +89,11 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
     code_pin?: string;
     autoriser_negociation?: boolean;
   }) => {
-    if (bruteForceInfo.isLocked) return;
+    const status = checkBruteForceStatus(activeBoutiqueId, candidate.id);
     setSelectedCandidate(candidate);
+    setBruteForceInfo(status);
     setEnteredPin('');
-    setErrorMsg(null);
+    setErrorMsg(status.isLocked ? PIN_LOCKOUT_MESSAGE : null);
   };
 
   const handleDigitClick = (digit: string) => {
@@ -98,6 +113,15 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
 
   const verifyEnteredPin = async (pin: string) => {
     if (!selectedCandidate) return;
+
+    // Anti brute-force strict par (Boutique + Employé) : même le bon PIN est refusé pendant les 5 minutes
+    const bfStatus = checkBruteForceStatus(activeBoutiqueId, selectedCandidate.id);
+    setBruteForceInfo(bfStatus);
+    if (bfStatus.isLocked) {
+      setErrorMsg(PIN_LOCKOUT_MESSAGE);
+      setEnteredPin('');
+      return;
+    }
 
     setIsChecking(true);
     setErrorMsg(null);
@@ -166,8 +190,8 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
     const isMatch = verification.matched;
 
     if (isMatch) {
-      resetFailedAttempts();
-      setBruteForceInfo(checkBruteForceStatus());
+      resetFailedAttempts(activeBoutiqueId, selectedCandidate.id);
+      setBruteForceInfo(checkBruteForceStatus(activeBoutiqueId, selectedCandidate.id));
       const candAccord = getAccord(selectedCandidate.genre);
       speakFrench(`Bonjour ${candAccord.roleAccorde(selectedCandidate.role)} ${selectedCandidate.nom}`);
 
@@ -180,6 +204,16 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
         action_type: 'connexion',
         description: `Connexion à la caisse de ${selectedCandidate.role === 'patron' ? 'Patron' : selectedCandidate.nom}`,
       }).catch(console.error);
+
+      logAuditEvent({
+        boutique_id: activeBoutiqueId,
+        patron_id: mainPatronId,
+        employe_id: selectedCandidate.role === 'patron' ? null : selectedCandidate.id,
+        employe_nom: selectedCandidate.nom,
+        employe_role: selectedCandidate.role,
+        action: 'connexion_reussie',
+        details: `Connexion réussie, Boutique ${patron.nom_boutique || activeBoutiqueId}, ${selectedCandidate.nom}, ${formatAuditHourLome()}`,
+      });
 
       onSelectUser({
         id: selectedCandidate.id,
@@ -202,15 +236,24 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
       setSelectedCandidate(null);
       setEnteredPin('');
     } else {
-      const status = registerFailedAttempt();
+      const status = registerFailedAttempt(activeBoutiqueId, selectedCandidate.id);
       setBruteForceInfo(status);
       setEnteredPin('');
+      logAuditEvent({
+        boutique_id: activeBoutiqueId,
+        patron_id: mainPatronId,
+        employe_id: selectedCandidate.role === 'patron' ? null : selectedCandidate.id,
+        employe_nom: selectedCandidate.nom,
+        employe_role: selectedCandidate.role,
+        action: 'pin_faux',
+        details: `PIN faux, Boutique ${patron.nom_boutique || activeBoutiqueId}, Employé ${selectedCandidate.nom}, ${formatAuditHourLome()}`,
+      });
       if (status.isLocked) {
-        setErrorMsg('5 erreurs ! Caisse bloquée pendant 15 minutes.');
-        speakFrench('Attention, caisse bloquée 15 minutes.');
+        setErrorMsg(PIN_LOCKOUT_MESSAGE);
+        speakFrench(PIN_LOCKOUT_MESSAGE);
       } else {
-        setErrorMsg(`Code PIN incorrect ! Plus que ${status.attemptsLeft} essai(s).`);
-        speakFrench('Code PIN incorrect.');
+        setErrorMsg('Code incorrect');
+        speakFrench('Code incorrect.');
       }
     }
     setIsChecking(false);
@@ -250,22 +293,32 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
           </p>
         </div>
 
-        {/* ALERTE BLOCAGE ANTI-BRUTE FORCE */}
-        {bruteForceInfo.isLocked && (
-          <div className="mb-6 p-4 rounded-2xl bg-red-100 border-2 border-red-500 text-red-700">
-            <AlertTriangle className="w-10 h-10 mx-auto text-red-600 mb-2 animate-bounce" />
-            <h4 className="text-xl font-black">SÉCURITÉ ANTI-INTRUSION ACTIVÉE</h4>
-            <p className="text-sm font-bold mt-1">
-              5 faux codes PIN détectés. Déblocage automatique dans :
+        {/* ALERTE BLOCAGE ANTI-BRUTE FORCE (profil sélectionné uniquement) */}
+        {selectedCandidate && bruteForceInfo.isLocked && (
+          <div className="mb-6 p-4 rounded-2xl bg-red-100 border-2 border-red-500 text-red-700 space-y-2">
+            <AlertTriangle className="w-10 h-10 mx-auto text-red-600 mb-1 animate-bounce" />
+            <h4 className="text-lg font-black">{PIN_LOCKOUT_MESSAGE}</h4>
+            <p className="text-xs font-bold">
+              Profil : {selectedCandidate.nom} • Déblocage automatique dans :
             </p>
-            <div className="text-3xl font-black text-red-600 mt-2 font-mono">
+            <div className="text-3xl font-black text-red-600 font-mono">
               {formatCountdown(bruteForceInfo.remainingSeconds)}
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCandidate(null);
+                setErrorMsg(null);
+              }}
+              className="mt-2 px-4 py-2 rounded-xl bg-white border border-red-300 text-red-700 font-black text-xs cursor-pointer"
+            >
+              Changer de profil
+            </button>
           </div>
         )}
 
         {/* Étape 1 : Choix de l'avatar */}
-        {!selectedCandidate && !bruteForceInfo.isLocked && (
+        {!selectedCandidate && (
           <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               {/* Patronne / Patron (avec couronne) */}

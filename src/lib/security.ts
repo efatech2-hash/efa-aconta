@@ -5,10 +5,74 @@
  */
 import bcrypt from 'bcryptjs';
 
-const FAILED_ATTEMPTS_KEY = 'efa_pin_failed_attempts';
-const LOCK_UNTIL_KEY = 'efa_pin_lock_until';
-const MAX_ATTEMPTS = 5;
-const LOCK_DURATION_MS = 15 * 60 * 1000; // 15 minutes
+const FAILED_ATTEMPTS_KEY_PREFIX = 'efa_pin_failed_attempts_';
+const LOCK_UNTIL_KEY_PREFIX = 'efa_pin_lock_until_';
+export const PIN_MAX_ATTEMPTS = 5;
+export const PIN_LOCK_DURATION_MS = 5 * 60 * 1000; // 5 minutes par Boutique + Employé
+export const PIN_LOCKOUT_MESSAGE = "Trop d'essais. Attendez 5 minutes et réessayez.";
+
+const MAX_ATTEMPTS = PIN_MAX_ATTEMPTS;
+const LOCK_DURATION_MS = PIN_LOCK_DURATION_MS;
+
+// Mémoire tampon (utile en test Node ou si localStorage est indisponible)
+const memoryBruteForceStore = new Map<string, { attempts: number; lockUntil: number }>();
+
+function hasBrowserStorage(): boolean {
+  try {
+    return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+  } catch {
+    return false;
+  }
+}
+
+export function getPinScopeKey(boutiqueId?: string, userId?: string): string {
+  const b = (boutiqueId || '').trim();
+  const u = (userId || '').trim();
+  if (!b && !u) return 'global';
+  return `${b || 'unknown'}__${u || 'unknown'}`;
+}
+
+function readScopeEntry(scopeKey: string): { attempts: number; lockUntil: number } {
+  if (hasBrowserStorage()) {
+    try {
+      const attempts = parseInt(window.localStorage.getItem(`${FAILED_ATTEMPTS_KEY_PREFIX}${scopeKey}`) || '0', 10) || 0;
+      const lockUntil = parseInt(window.localStorage.getItem(`${LOCK_UNTIL_KEY_PREFIX}${scopeKey}`) || '0', 10) || 0;
+      return { attempts, lockUntil };
+    } catch {
+      return memoryBruteForceStore.get(scopeKey) || { attempts: 0, lockUntil: 0 };
+    }
+  }
+  return memoryBruteForceStore.get(scopeKey) || { attempts: 0, lockUntil: 0 };
+}
+
+function writeScopeEntry(scopeKey: string, attempts: number, lockUntil: number): void {
+  if (hasBrowserStorage()) {
+    try {
+      window.localStorage.setItem(`${FAILED_ATTEMPTS_KEY_PREFIX}${scopeKey}`, attempts.toString());
+      if (lockUntil > 0) {
+        window.localStorage.setItem(`${LOCK_UNTIL_KEY_PREFIX}${scopeKey}`, lockUntil.toString());
+      } else {
+        window.localStorage.removeItem(`${LOCK_UNTIL_KEY_PREFIX}${scopeKey}`);
+      }
+      return;
+    } catch {
+      // fallback mémoire
+    }
+  }
+  memoryBruteForceStore.set(scopeKey, { attempts, lockUntil });
+}
+
+function removeScopeEntry(scopeKey: string): void {
+  if (hasBrowserStorage()) {
+    try {
+      window.localStorage.removeItem(`${FAILED_ATTEMPTS_KEY_PREFIX}${scopeKey}`);
+      window.localStorage.removeItem(`${LOCK_UNTIL_KEY_PREFIX}${scopeKey}`);
+    } catch {
+      // ignore
+    }
+  }
+  memoryBruteForceStore.delete(scopeKey);
+}
 
 // 1. HACHAGE ET VÉRIFICATION DE CODE PIN (BCRYPT)
 export async function hashPin(pin: string): Promise<string> {
@@ -113,73 +177,106 @@ export async function verifyUserPinForBoutique(
   return { matched: false, reason: 'invalid_pin' };
 }
 
-// 2. GESTION DU VERROUILLAGE ANTI-BRUTE FORCE LOCAL
-export function checkBruteForceStatus(): {
+// 2. GESTION DU VERROUILLAGE ANTI-BRUTE FORCE PAR BOUTIQUE + EMPLOYÉ (5 essais → 5 minutes)
+export function checkBruteForceStatus(
+  boutiqueId?: string,
+  userId?: string,
+  nowMs: number = Date.now()
+): {
   isLocked: boolean;
   remainingSeconds: number;
   attemptsLeft: number;
+  failedAttempts: number;
 } {
-  if (typeof window === 'undefined') {
-    return { isLocked: false, remainingSeconds: 0, attemptsLeft: MAX_ATTEMPTS };
-  }
+  const scopeKey = getPinScopeKey(boutiqueId, userId);
+  const { attempts, lockUntil } = readScopeEntry(scopeKey);
 
-  const lockUntil = parseInt(localStorage.getItem(LOCK_UNTIL_KEY) || '0', 10);
-  const now = Date.now();
-
-  if (lockUntil > now) {
-    const remainingSeconds = Math.ceil((lockUntil - now) / 1000);
+  if (lockUntil > nowMs) {
+    const remainingSeconds = Math.ceil((lockUntil - nowMs) / 1000);
     return {
       isLocked: true,
       remainingSeconds,
       attemptsLeft: 0,
+      failedAttempts: attempts,
     };
   }
 
-  if (lockUntil > 0 && lockUntil <= now) {
-    resetFailedAttempts();
+  if (lockUntil > 0 && lockUntil <= nowMs) {
+    removeScopeEntry(scopeKey);
+    return {
+      isLocked: false,
+      remainingSeconds: 0,
+      attemptsLeft: MAX_ATTEMPTS,
+      failedAttempts: 0,
+    };
   }
 
-  const failedAttempts = parseInt(localStorage.getItem(FAILED_ATTEMPTS_KEY) || '0', 10);
   return {
     isLocked: false,
     remainingSeconds: 0,
-    attemptsLeft: Math.max(0, MAX_ATTEMPTS - failedAttempts),
+    attemptsLeft: Math.max(0, MAX_ATTEMPTS - attempts),
+    failedAttempts: attempts,
   };
 }
 
-export function registerFailedAttempt(): {
+export function registerFailedAttempt(
+  boutiqueId?: string,
+  userId?: string,
+  nowMs: number = Date.now()
+): {
   isLocked: boolean;
   remainingSeconds: number;
   attemptsLeft: number;
+  failedAttempts: number;
 } {
-  if (typeof window === 'undefined') {
-    return { isLocked: false, remainingSeconds: 0, attemptsLeft: MAX_ATTEMPTS };
+  const scopeKey = getPinScopeKey(boutiqueId, userId);
+  const status = checkBruteForceStatus(boutiqueId, userId, nowMs);
+  if (status.isLocked) {
+    return status;
   }
 
-  const current = parseInt(localStorage.getItem(FAILED_ATTEMPTS_KEY) || '0', 10) + 1;
-  localStorage.setItem(FAILED_ATTEMPTS_KEY, current.toString());
+  const current = status.failedAttempts + 1;
 
   if (current >= MAX_ATTEMPTS) {
-    const lockUntil = Date.now() + LOCK_DURATION_MS;
-    localStorage.setItem(LOCK_UNTIL_KEY, lockUntil.toString());
+    const lockUntil = nowMs + LOCK_DURATION_MS;
+    writeScopeEntry(scopeKey, current, lockUntil);
     return {
       isLocked: true,
       remainingSeconds: Math.ceil(LOCK_DURATION_MS / 1000),
       attemptsLeft: 0,
+      failedAttempts: current,
     };
   }
 
+  writeScopeEntry(scopeKey, current, 0);
   return {
     isLocked: false,
     remainingSeconds: 0,
     attemptsLeft: Math.max(0, MAX_ATTEMPTS - current),
+    failedAttempts: current,
   };
 }
 
-export function resetFailedAttempts(): void {
-  if (typeof window !== 'undefined') {
-    localStorage.removeItem(FAILED_ATTEMPTS_KEY);
-    localStorage.removeItem(LOCK_UNTIL_KEY);
+export function resetFailedAttempts(boutiqueId?: string, userId?: string): void {
+  const scopeKey = getPinScopeKey(boutiqueId, userId);
+  removeScopeEntry(scopeKey);
+}
+
+export function clearAllBruteForceState(): void {
+  memoryBruteForceStore.clear();
+  if (hasBrowserStorage()) {
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && (k.startsWith(FAILED_ATTEMPTS_KEY_PREFIX) || k.startsWith(LOCK_UNTIL_KEY_PREFIX))) {
+          toRemove.push(k);
+        }
+      }
+      for (const k of toRemove) window.localStorage.removeItem(k);
+    } catch {
+      // ignore
+    }
   }
 }
 

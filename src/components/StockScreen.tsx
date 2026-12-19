@@ -18,12 +18,14 @@ import {
   BellRing,
   Lock,
   SlidersHorizontal,
+  PackagePlus,
 } from 'lucide-react';
 import type { Patron, Produit } from '../lib/types';
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
 import { speakFrench } from '../lib/speech';
 import { logAction } from '../lib/historique';
+import { logAuditEvent } from '../lib/auditLogs';
 import { formatQtyFr, formatMontantExactFr, parseDecimalInput, round2 } from '../lib/accord';
 import { canAddArticle, getArticleLimitInfo, checkCanAddProduct, getLimites, getTotalProductsCountByPatron } from '../lib/checkLimits';
 import {
@@ -31,6 +33,7 @@ import {
   getMainStoreId,
 } from '../lib/mesBoutiques';
 import { BoutonRetour } from './BoutonRetour';
+import { NouvelArrivageModal } from './NouvelArrivageModal';
 import { deleteProductWithStorageCleanup } from '../lib/productDelete';
 import { checkProductQuota, uploadProductImage } from '../lib/productStorage';
 import { normalizePlanForCompression, type ProductPlan } from '../lib/productCompressor';
@@ -179,6 +182,7 @@ const StockProductCard = React.memo<StockProductCardProps>(({ p, isBas, onEdit, 
 interface StockScreenProps {
   patron: Patron;
   products: Produit[];
+  currentUserName?: string;
   onBack: () => void;
   onRefresh: () => void;
   onOpenAddProduct?: () => void;
@@ -188,10 +192,12 @@ interface StockScreenProps {
 export const StockScreen: React.FC<StockScreenProps> = ({
   patron,
   products,
+  currentUserName,
   onBack,
   onRefresh,
   onOpenSubscriptionModal,
 }) => {
+  const [showNouvelArrivage, setShowNouvelArrivage] = useState(false);
   // Modal Édition
   const [editingProduct, setEditingProduct] = useState<Produit | null>(null);
   const [editNom, setEditNom] = useState('');
@@ -485,6 +491,16 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         description: `Ajustement rapide stock ${p.nom} (${delta > 0 ? '+' : ''}${formatQtyFr(delta)}, nouvelle qté: ${formatQtyFr(newQte)})`,
       }).catch(console.error);
 
+      logAuditEvent({
+        boutique_id: patron.id,
+        patron_id: mainStoreId || patron.id,
+        employe_id: null,
+        employe_nom: currentUserName || patron.nom,
+        employe_role: currentUserName && currentUserName !== patron.nom ? 'gerant' : 'patron',
+        action: 'stock_modifie',
+        details: `Stock ${p.nom} : ${formatQtyFr(Number(p.stock_qte) || 0)} → ${formatQtyFr(newQte)}`,
+      });
+
       onRefresh();
       if (delta > 0) {
         speakFrench(`+1 pour ${p.nom}. Reste ${formatQtyFr(newQte)}.`);
@@ -551,6 +567,17 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         description: `Modification article ${editNom.trim()} (Prix: ${formatMontantExactFr(numVente)}F, Stock: ${formatQtyFr(numQte)})`,
         montant: numVente,
       }).catch(console.error);
+
+      logAuditEvent({
+        boutique_id: patron.id,
+        patron_id: mainStoreId || patron.id,
+        employe_id: null,
+        employe_nom: currentUserName || patron.nom,
+        employe_role: currentUserName && currentUserName !== patron.nom ? 'gerant' : 'patron',
+        action: 'stock_modifie',
+        details: `Modification article ${editNom.trim()} (Stock ${formatQtyFr(Number(editingProduct.stock_qte) || 0)} → ${formatQtyFr(numQte)}, Prix ${formatMontantExactFr(numVente)}F)`,
+        montant: numVente,
+      });
 
       speakFrench(`Article ${editNom} mis à jour avec succès.`);
       setFeedback(`Article "${editNom}" modifié avec succès !`);
@@ -704,6 +731,17 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         montant: numQte * numVente,
       }).catch(console.error);
 
+      logAuditEvent({
+        boutique_id: patron.id,
+        patron_id: mainStoreId || patron.id,
+        employe_id: null,
+        employe_nom: currentUserName || patron.nom,
+        employe_role: currentUserName && currentUserName !== patron.nom ? 'gerant' : 'patron',
+        action: 'stock_ajoute',
+        details: `Ajout article ${newProd.nom} (0 → ${formatQtyFr(numQte)}, Prix ${formatMontantExactFr(numVente)}F)`,
+        montant: numQte * numVente,
+      });
+
       speakFrench(`Article ${newProd.nom} ajouté au stock.`);
       setFeedback(`Article "${newProd.nom}" ajouté avec succès !`);
       clearFormState('quick_add_product');
@@ -824,41 +862,54 @@ export const StockScreen: React.FC<StockScreenProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={async () => {
-            if (!canAddArticle(patron, currentTotalArticles)) {
-              const limitMsg = `Limite de produits atteinte pour votre abonnement (${maxArticlesPlan}/${maxArticlesPlan}). Supprimez un produit ou passez à un plan supérieur.`;
-              const targetPlan = currentLimites.plan === 'essai' ? 'populaire' : 'pro';
-              alert(limitMsg);
-              if (onOpenSubscriptionModal) {
-                onOpenSubscriptionModal(targetPlan, limitMsg);
-              }
-              return;
-            }
-            setIsAddingNew(true);
-          }}
-          className={`btn min-h-[50px] px-6 py-3 rounded-2xl font-black text-base inline-flex items-center justify-center gap-2 shadow-lg transition active:scale-95 cursor-pointer ${
-            canAddArticle(patron, currentTotalArticles)
-              ? 'bg-white hover:bg-emerald-50 text-emerald-800'
-              : 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-2 border-amber-300 ring-2 ring-amber-400 opacity-90'
-          }`}
-        >
-          {canAddArticle(patron, currentTotalArticles) ? (
-            <>
-              <Plus className="w-6 h-6 stroke-[3] text-emerald-600" />
-              <span>+ AJOUTER UN ARTICLE</span>
-            </>
-          ) : (
-            <>
-              <Lock className="w-5 h-5 text-amber-700" />
-              <span>+ AJOUTER ARTICLE</span>
-              <span className="bg-amber-400 text-amber-950 text-[10px] px-2 py-0.5 rounded-full font-black uppercase shadow-sm">
-                {currentLimites.plan === 'essai' ? 'POPULAIRE' : 'PRO'}
-              </span>
-            </>
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          {activeProducts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowNouvelArrivage(true)}
+              className="btn min-h-[50px] px-5 py-3 rounded-2xl bg-[#0984E3] hover:bg-[#0873c4] text-white font-black text-base inline-flex items-center justify-center gap-2 shadow-lg transition active:scale-95 cursor-pointer border-2 border-blue-300"
+            >
+              <PackagePlus className="w-5 h-5 stroke-[2.5]" />
+              <span>Nouvel Arrivage</span>
+            </button>
           )}
-        </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              if (!canAddArticle(patron, currentTotalArticles)) {
+                const limitMsg = `Limite de produits atteinte pour votre abonnement (${maxArticlesPlan}/${maxArticlesPlan}). Supprimez un produit ou passez à un plan supérieur.`;
+                const targetPlan = currentLimites.plan === 'essai' ? 'populaire' : 'pro';
+                alert(limitMsg);
+                if (onOpenSubscriptionModal) {
+                  onOpenSubscriptionModal(targetPlan, limitMsg);
+                }
+                return;
+              }
+              setIsAddingNew(true);
+            }}
+            className={`btn min-h-[50px] px-6 py-3 rounded-2xl font-black text-base inline-flex items-center justify-center gap-2 shadow-lg transition active:scale-95 cursor-pointer ${
+              canAddArticle(patron, currentTotalArticles)
+                ? 'bg-white hover:bg-emerald-50 text-emerald-800'
+                : 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-2 border-amber-300 ring-2 ring-amber-400 opacity-90'
+            }`}
+          >
+            {canAddArticle(patron, currentTotalArticles) ? (
+              <>
+                <Plus className="w-6 h-6 stroke-[3] text-emerald-600" />
+                <span>+ AJOUTER UN ARTICLE</span>
+              </>
+            ) : (
+              <>
+                <Lock className="w-5 h-5 text-amber-700" />
+                <span>+ AJOUTER ARTICLE</span>
+                <span className="bg-amber-400 text-amber-950 text-[10px] px-2 py-0.5 rounded-full font-black uppercase shadow-sm">
+                  {currentLimites.plan === 'essai' ? 'POPULAIRE' : 'PRO'}
+                </span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* AFFICHAGE DU STOCK OU MESSAGE VIDE */}
@@ -1466,6 +1517,21 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {showNouvelArrivage && (
+        <NouvelArrivageModal
+          patron={patron}
+          products={activeProducts}
+          actorName={currentUserName}
+          onClose={() => setShowNouvelArrivage(false)}
+          onSaved={(updatedCount) => {
+            setShowNouvelArrivage(false);
+            stockFetchCache.delete(patron.id);
+            setFeedback(`${updatedCount} produit${updatedCount > 1 ? 's' : ''} mis à jour !`);
+            speakFrench(`Nouvel arrivage enregistré. ${updatedCount} produit${updatedCount > 1 ? 's' : ''} mis à jour.`);
+            onRefresh();
+          }}
+        />
       )}
     </div>
   );
