@@ -3,7 +3,7 @@ import { Crown, Lock, User, AlertTriangle, Delete, Ban, Check } from 'lucide-rea
 import type { Patron, Employe, CurrentUser } from '../lib/types';
 import { verifyUserPinForBoutique, checkBruteForceStatus, registerFailedAttempt, resetFailedAttempts } from '../lib/security';
 import { speakFrench } from '../lib/speech';
-import { getAccord } from '../lib/accord';
+import { getAccord, getEmployeRoleLabel, normalizeEmployeRole } from '../lib/accord';
 import { logAction } from '../lib/historique';
 import { supabase } from '../lib/supabase';
 
@@ -37,12 +37,13 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
   const [selectedCandidate, setSelectedCandidate] = useState<{
     id: string;
     nom: string;
-    role: 'patron' | 'vendeuse';
+    role: 'patron' | 'vendeuse' | 'vendeur' | 'caissier' | 'gerant';
     genre: 'femme' | 'homme';
     photo_url?: string;
     pin_hash: string;
     pin_code?: string;
     code_pin?: string;
+    autoriser_negociation?: boolean;
   } | null>(null);
 
   const [enteredPin, setEnteredPin] = useState('');
@@ -66,12 +67,13 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
   const handleSelectAvatar = (candidate: {
     id: string;
     nom: string;
-    role: 'patron' | 'vendeuse';
+    role: 'patron' | 'vendeuse' | 'vendeur' | 'caissier' | 'gerant';
     genre: 'femme' | 'homme';
     photo_url?: string;
     pin_hash: string;
     pin_code?: string;
     code_pin?: string;
+    autoriser_negociation?: boolean;
   }) => {
     if (bruteForceInfo.isLocked) return;
     setSelectedCandidate(candidate);
@@ -106,7 +108,7 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
         if (typeof navigator !== 'undefined' && navigator.onLine) {
           const { data: remoteEmp, error: remoteEmpErr } = await supabase
             .from('employes')
-            .select('id, boutique_id, patron_id, pin_hash, pin_code, code_pin, status, is_active')
+            .select('id, boutique_id, patron_id, pin_hash, pin_code, code_pin, status, is_active, role, genre, autoriser_negociation')
             .eq('id', selectedCandidate.id)
             .maybeSingle();
 
@@ -138,7 +140,7 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
     const localEmp = boutiqueEmployes.find((e) => e.id === selectedCandidate.id);
     const verification = await verifyUserPinForBoutique({
       pin,
-      role: selectedCandidate.role,
+      role: selectedCandidate.role === 'patron' ? 'patron' : 'vendeuse',
       userId: selectedCandidate.id,
       activeBoutiqueId,
       mainPatronId,
@@ -182,9 +184,20 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
       onSelectUser({
         id: selectedCandidate.id,
         nom: selectedCandidate.nom,
-        role: selectedCandidate.role,
-        genre: selectedCandidate.genre,
+        role:
+          selectedCandidate.role === 'patron'
+            ? 'patron'
+            : normalizeEmployeRole(remoteEmpData?.role ?? localEmp?.role ?? selectedCandidate.role),
+        genre: remoteEmpData?.genre ?? localEmp?.genre ?? selectedCandidate.genre,
         photo_url: selectedCandidate.photo_url,
+        autoriser_negociation:
+          selectedCandidate.role === 'patron'
+            ? true
+            : Boolean(
+                remoteEmpData?.autoriser_negociation ??
+                  localEmp?.autoriser_negociation ??
+                  selectedCandidate.autoriser_negociation
+              ),
       });
       setSelectedCandidate(null);
       setEnteredPin('');
@@ -310,12 +323,13 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
                       handleSelectAvatar({
                         id: emp.id,
                         nom: emp.nom,
-                        role: 'vendeuse',
+                        role: normalizeEmployeRole(emp.role),
                         genre: emp.genre,
                         photo_url: emp.photo_url,
                         pin_hash: emp.pin_hash,
                         pin_code: emp.pin_code,
                         code_pin: emp.code_pin,
+                        autoriser_negociation: Boolean(emp.autoriser_negociation),
                       });
                     }}
                     className={`p-5 rounded-2xl border-4 flex flex-col items-center justify-center transition-all transform active:scale-95 shadow-md relative ${
@@ -343,7 +357,7 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
                     </div>
                     <span className="text-xl font-black text-gray-900">{emp.nom}</span>
                     <span className="text-xs font-black uppercase text-[#6C5CE7] tracking-wider mt-1">
-                      {empAccord.titreVendeur}
+                      {getEmployeRoleLabel(emp.role, emp.genre)}
                     </span>
                   </button>
                 );

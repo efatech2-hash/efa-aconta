@@ -3,6 +3,7 @@ import { Lock, Shield, User, Delete, Check, AlertCircle, ArrowRight, RefreshCw, 
 import type { Patron, Employe, CurrentUser } from '../lib/types';
 import { verifyUserPinForBoutique, checkBruteForceStatus, registerFailedAttempt, resetFailedAttempts } from '../lib/security';
 import { speakFrench } from '../lib/speech';
+import { getEmployeRoleLabel, normalizeEmployeRole } from '../lib/accord';
 import { supabase } from '../lib/supabase';
 import { db } from '../lib/db';
 
@@ -33,12 +34,13 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   const [selectedUser, setSelectedUser] = useState<{
     id: string;
     nom: string;
-    role: 'patron' | 'vendeuse';
+    role: 'patron' | 'vendeuse' | 'vendeur' | 'caissier' | 'gerant';
     genre: 'femme' | 'homme';
     photo_url?: string;
     pin_hash: string;
     pin_code?: string;
     code_pin?: string;
+    autoriser_negociation?: boolean;
   }>(() => {
     if (currentUser) {
       if (currentUser.role === 'patron') {
@@ -60,12 +62,13 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
         return {
           id: foundEmp.id,
           nom: foundEmp.nom,
-          role: 'vendeuse',
+          role: normalizeEmployeRole(foundEmp.role),
           genre: foundEmp.genre || 'femme',
           photo_url: foundEmp.photo_url,
           pin_hash: foundEmp.pin_hash,
           pin_code: foundEmp.pin_code,
           code_pin: foundEmp.code_pin,
+          autoriser_negociation: Boolean(foundEmp.autoriser_negociation),
         };
       }
     }
@@ -163,7 +166,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
           if (typeof navigator !== 'undefined' && navigator.onLine) {
             const { data: remoteEmp, error: remoteEmpErr } = await supabase
               .from('employes')
-              .select('id, boutique_id, patron_id, pin_hash, pin_code, code_pin, status, is_active')
+              .select('id, boutique_id, patron_id, pin_hash, pin_code, code_pin, status, is_active, role, genre, autoriser_negociation')
               .eq('id', selectedUser.id)
               .maybeSingle();
 
@@ -226,7 +229,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 
         const verification = await verifyUserPinForBoutique({
           pin: pinToVerify,
-          role: selectedUser.role,
+          role: selectedUser.role === 'patron' ? 'patron' : 'vendeuse',
           userId: selectedUser.id,
           activeBoutiqueId,
           mainPatronId,
@@ -245,9 +248,20 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
           const unlockedUser: CurrentUser = {
             id: selectedUser.id,
             nom: selectedUser.nom,
-            role: selectedUser.role,
-            genre: selectedUser.genre,
+            role:
+              selectedUser.role === 'patron'
+                ? 'patron'
+                : normalizeEmployeRole(remoteEmpData?.role ?? localEmp?.role ?? selectedUser.role),
+            genre: remoteEmpData?.genre ?? localEmp?.genre ?? selectedUser.genre,
             photo_url: selectedUser.photo_url,
+            autoriser_negociation:
+              selectedUser.role === 'patron'
+                ? true
+                : Boolean(
+                    remoteEmpData?.autoriser_negociation ??
+                      localEmp?.autoriser_negociation ??
+                      selectedUser.autoriser_negociation
+                  ),
           };
           localStorage.setItem('efa_active_user_id', selectedUser.id);
           if (selectedUser.role === 'patron') {
@@ -414,7 +428,9 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
         <div>
           <h2 className="text-2xl font-black tracking-tight">{selectedUser.nom}</h2>
           <p className="text-xs font-black uppercase text-blue-200 tracking-wider">
-            {selectedUser.role === 'patron' ? '👑 Patron (Accès Total)' : '👤 Vendeur(se)'}
+            {selectedUser.role === 'patron'
+              ? '👑 Patron (Accès Total)'
+              : `👤 ${getEmployeRoleLabel(selectedUser.role, selectedUser.genre)}`}
           </p>
         </div>
 
@@ -543,12 +559,13 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                       setSelectedUser({
                         id: emp.id,
                         nom: emp.nom,
-                        role: 'vendeuse',
+                        role: normalizeEmployeRole(emp.role),
                         genre: emp.genre || 'femme',
                         photo_url: emp.photo_url,
                         pin_hash: emp.pin_hash,
                         pin_code: emp.pin_code,
                         code_pin: emp.code_pin,
+                        autoriser_negociation: Boolean(emp.autoriser_negociation),
                       });
                       setEnteredPin('');
                       setErrorMsg(null);
@@ -560,7 +577,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                   >
                     <div className="flex items-center gap-2 truncate">
                       <span>👤</span>
-                      <span className="truncate">{emp.nom} ({emp.genre === 'femme' ? 'Vendeuse' : 'Vendeur'})</span>
+                      <span className="truncate">{emp.nom} ({getEmployeRoleLabel(emp.role, emp.genre)})</span>
                     </div>
                     {isBlocked && (
                       <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-black shrink-0">

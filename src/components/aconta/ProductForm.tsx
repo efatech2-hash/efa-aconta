@@ -16,6 +16,7 @@ import { queueSyncItem } from '../../lib/sync';
 import { logAction } from '../../lib/historique';
 import { supabase } from '../../lib/supabase';
 import { upsertProduitSafely } from '../../lib/supabaseHelper';
+import { parseDecimalInput, round2 } from '../../lib/accord';
 import type { Produit, Patron } from '../../lib/types';
 
 interface ProductFormProps {
@@ -32,7 +33,7 @@ export const ProductForm: React.FC<ProductFormProps> = ({
   onOpenSubscriptionModal,
 }) => {
   const [nom, setNom] = useState('');
-  const [categorie, setCategorie] = useState('Général');
+  const [categorie, setCategorie] = useState('');
   const [prixAchat, setPrixAchat] = useState('');
   const [prixVente, setPrixVente] = useState('');
   const [stockQte, setStockQte] = useState('10');
@@ -104,11 +105,18 @@ export const ProductForm: React.FC<ProductFormProps> = ({
       showToast('Veuillez renseigner un nom pour le produit.');
       return;
     }
-    const numVente = parseInt(prixVente, 10);
-    const numAchat = parseInt(prixAchat, 10) || 0;
-    const numQte = parseInt(stockQte, 10) || 1;
+    if (!categorie.trim()) {
+      showToast('La catégorie est obligatoire.');
+      return;
+    }
+    const parsedVente = parseDecimalInput(prixVente);
+    const parsedAchat = parseDecimalInput(prixAchat);
+    const parsedQte = parseDecimalInput(stockQte);
+    const numVente = round2(parsedVente);
+    const numAchat = isNaN(parsedAchat) ? 0 : round2(Math.max(0, parsedAchat));
+    const numQte = isNaN(parsedQte) ? 1 : round2(Math.max(0, parsedQte));
 
-    if (isNaN(numVente) || numVente <= 0) {
+    if (isNaN(parsedVente) || numVente <= 0) {
       showToast('Veuillez renseigner un prix de vente valide.');
       return;
     }
@@ -144,7 +152,7 @@ export const ProductForm: React.FC<ProductFormProps> = ({
         boutique_id: patron.id,
         patron_id: patron.patron_id || patron.parentId || patron.id,
         nom: nom.trim(),
-        categorie: categorie.trim() || 'Général',
+        categorie: categorie.trim(),
         prix_achat: numAchat,
         prix_vente: numVente,
         stock_qte: numQte,
@@ -299,6 +307,21 @@ export const ProductForm: React.FC<ProductFormProps> = ({
           />
         </div>
 
+        {/* Catégorie obligatoire */}
+        <div>
+          <label className="block text-xs font-black uppercase text-gray-600 mb-1">
+            Catégorie *
+          </label>
+          <input
+            type="text"
+            required
+            value={categorie}
+            onChange={(e) => setCategorie(e.target.value)}
+            placeholder="Ex : Boisson, Vêtement, Cosmétique..."
+            className="w-full p-3 rounded-2xl border-2 border-gray-200 focus:border-[#6C5CE7] focus:outline-none text-sm font-bold bg-white text-gray-900"
+          />
+        </div>
+
         {/* Prix d'Achat & Vente */}
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -337,10 +360,10 @@ export const ProductForm: React.FC<ProductFormProps> = ({
               Quantité en stock
             </label>
             <input
-              type="number"
-              min="0"
+              type="text"
+              inputMode="decimal"
               value={stockQte}
-              onChange={(e) => setStockQte(e.target.value)}
+              onChange={(e) => setStockQte(e.target.value.replace(/[^0-9.,]/g, ''))}
               className="w-full p-3 rounded-2xl border-2 border-gray-200 focus:border-[#6C5CE7] focus:outline-none text-sm font-bold bg-white text-gray-900"
             />
           </div>

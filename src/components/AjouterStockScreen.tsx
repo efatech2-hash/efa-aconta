@@ -12,12 +12,14 @@ import {
   RefreshCw,
   BellRing,
   Lock,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { Patron, Produit } from '../lib/types';
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
 import { speakFrench } from '../lib/speech';
 import { logAction } from '../lib/historique';
+import { formatQtyFr, formatMontantExactFr, parseDecimalInput, round2 } from '../lib/accord';
 import { canAddArticle, getArticleLimitInfo, checkCanAddProduct, getLimites, getTotalProductsCountByPatron } from '../lib/checkLimits';
 import { getMainStoreId } from '../lib/mesBoutiques';
 import { checkProductQuota, uploadProductImage } from '../lib/productStorage';
@@ -49,10 +51,14 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
   onOpenSubscriptionModal,
 }) => {
   const [nom, setNom] = useState('');
+  const [categorie, setCategorie] = useState('');
   const [prixAchat, setPrixAchat] = useState('');
   const [prixVente, setPrixVente] = useState('');
   const [stockQte, setStockQte] = useState('10');
   const [seuilAlerte, setSeuilAlerte] = useState<number>(5); // Correction 2: seuil alerte par défaut 5
+  const [seuilGros, setSeuilGros] = useState('');
+  const [prixGros, setPrixGros] = useState('');
+  const [showAdvancedModal, setShowAdvancedModal] = useState(false);
   const [photoUrl, setPhotoUrl] = useState<string>(
     'https://images.unsplash.com/photo-1578587018452-892bacefd3f2?auto=format&fit=crop&w=600&q=80'
   );
@@ -102,10 +108,12 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
     };
   }, [patron, products]);
 
-  // Marge auto calculée
-  const numAchat = parseInt(prixAchat, 10) || 0;
-  const numVente = parseInt(prixVente, 10) || 0;
-  const marge = numVente - numAchat;
+  // Marge auto calculée (sans arrondi entier)
+  const parsedAchat = parseDecimalInput(prixAchat);
+  const parsedVente = parseDecimalInput(prixVente);
+  const numAchat = isNaN(parsedAchat) ? 0 : round2(Math.max(0, parsedAchat));
+  const numVente = isNaN(parsedVente) ? 0 : round2(Math.max(0, parsedVente));
+  const marge = round2(numVente - numAchat);
   const activeProducts = products.filter((p) => p.status !== 'deleted' && !p.is_deleted);
   const currentLimites = getLimites(patron.subscription_status === 'pro' || patron.isProActive ? 'pro' : (patron.subscription_status || 'essai'));
   const totalPatronArticles = Math.max(activeProducts.length, sharedProductCount);
@@ -194,6 +202,10 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       setFeedback('Donne un nom au produit.');
       return;
     }
+    if (!categorie.trim()) {
+      setFeedback('La catégorie est obligatoire (Ex : Boisson, Vêtement, Cosmétique...).');
+      return;
+    }
     if (numVente <= 0) {
       setFeedback('Indique le prix de vente.');
       return;
@@ -231,16 +243,25 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       }
     }
 
+    const parsedQte = parseDecimalInput(stockQte);
+    const numQte = isNaN(parsedQte) ? 1 : round2(Math.max(0, parsedQte));
+    const parsedSeuilGros = seuilGros.trim() ? parseDecimalInput(seuilGros) : NaN;
+    const parsedPrixGros = prixGros.trim() ? parseDecimalInput(prixGros) : NaN;
+    const validWholesale = !isNaN(parsedSeuilGros) && parsedSeuilGros > 0 && !isNaN(parsedPrixGros) && parsedPrixGros > 0;
+
     const newProduit: Produit = {
       id: prodId,
       boutique_id: patron.id,
       patron_id: mainStoreId || patron.id,
       nom: nom.trim(),
+      categorie: categorie.trim(),
       photo_url: finalPhotoUrl,
       prix_achat: numAchat,
       prix_vente: numVente,
-      stock_qte: parseInt(stockQte, 10) || 1,
+      stock_qte: numQte,
       seuil_alerte: seuilAlerte,
+      seuil_gros: validWholesale ? round2(parsedSeuilGros) : null,
+      prix_gros: validWholesale ? round2(parsedPrixGros) : null,
       created_at: new Date().toISOString(),
     };
 
@@ -253,10 +274,13 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
             boutique_id: patron.id,
             patron_id: mainStoreId || patron.id,
             nom: newProduit.nom,
+            categorie: newProduit.categorie,
             prix_vente: newProduit.prix_vente,
             prix_achat: newProduit.prix_achat,
             stock_qte: newProduit.stock_qte,
             seuil_alerte: newProduit.seuil_alerte,
+            seuil_gros: newProduit.seuil_gros,
+            prix_gros: newProduit.prix_gros,
             photo_url: finalPhotoUrl,
             created_at: newProduit.created_at,
           },
@@ -283,7 +307,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       logAction({
         patron_id: patron.id,
         action_type: 'ajout_stock',
-        description: `Ajout nouveau produit ${newProduit.nom} (${newProduit.stock_qte} unités à ${newProduit.prix_vente}F)`,
+        description: `Ajout nouveau produit ${newProduit.nom} (${formatQtyFr(newProduit.stock_qte)} unités à ${formatMontantExactFr(newProduit.prix_vente)}F)`,
         montant: newProduit.stock_qte * newProduit.prix_vente,
       }).catch(console.error);
 
@@ -292,10 +316,13 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
 
       clearFormState('ajouter_stock');
       setNom('');
+      setCategorie('');
       setPrixAchat('');
       setPrixVente('');
       setStockQte('10');
       setSeuilAlerte(5);
+      setSeuilGros('');
+      setPrixGros('');
 
       setTimeout(() => {
         onProductAdded();
@@ -374,6 +401,21 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
             value={nom}
             onChange={(e) => setNom(e.target.value)}
             className="w-full text-xl font-bold p-4 rounded-2xl border-2 border-gray-300 focus:border-[#E17055] focus:outline-none bg-gray-50 text-gray-900"
+          />
+        </div>
+
+        {/* Catégorie obligatoire, vide par défaut */}
+        <div>
+          <label className="block text-base font-black text-gray-800 mb-1">
+            Catégorie * :
+          </label>
+          <input
+            type="text"
+            required
+            placeholder="Ex : Boisson, Vêtement, Cosmétique..."
+            value={categorie}
+            onChange={(e) => setCategorie(e.target.value)}
+            className="w-full text-lg font-bold p-3.5 rounded-2xl border-2 border-gray-300 focus:border-[#E17055] focus:outline-none bg-gray-50 text-gray-900"
           />
         </div>
 
@@ -514,11 +556,11 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
               Quantité en stock reçue :
             </label>
             <input
-              type="number"
-              min={1}
+              type="text"
+              inputMode="decimal"
               required
               value={stockQte}
-              onChange={(e) => setStockQte(e.target.value)}
+              onChange={(e) => setStockQte(e.target.value.replace(/[^0-9.,]/g, ''))}
               className="w-full text-2xl font-black p-4 rounded-2xl border-2 border-gray-300 focus:border-[#E17055] focus:outline-none bg-gray-50 text-gray-900"
             />
           </div>
@@ -548,9 +590,24 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
                 <Plus className="w-5 h-5 stroke-[3]" />
               </button>
             </div>
-            <p className="text-[11px] font-bold text-gray-400 mt-1">
-              Alerte rouge clignotante quand il reste {seuilAlerte} pièce(s) ou moins.
-            </p>
+            <div className="flex items-center justify-between gap-2 mt-1">
+              <p className="text-[11px] font-bold text-gray-400">
+                Alerte rouge quand il reste {seuilAlerte} pièce(s) ou moins.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedModal(true)}
+                className="inline-flex items-center gap-1 text-xs font-black text-[#6C5CE7] hover:underline shrink-0 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>
+                  Avancé
+                  {Number(parseDecimalInput(seuilGros)) > 0 && Number(parseDecimalInput(prixGros)) > 0
+                    ? ` (Gros dès ${seuilGros})`
+                    : ''}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -596,6 +653,77 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
           )}
         </button>
       </form>
+
+      {/* MINI MODAL AVANCÉ : PRIX DE GROS OPTIONNEL */}
+      {showAdvancedModal && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in">
+          <div className="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl border-2 border-[#6C5CE7] space-y-4">
+            <div className="flex items-center justify-between border-b pb-2">
+              <h4 className="text-lg font-black text-gray-900 flex items-center gap-2">
+                <SlidersHorizontal className="w-5 h-5 text-[#6C5CE7]" />
+                <span>Options avancées (Gros)</span>
+              </h4>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedModal(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-xs font-bold text-gray-500">
+              Facultatif : laissez vide si ce produit n'a pas de prix de gros.
+            </p>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-black text-gray-700 mb-1">
+                  Prix de gros à partir de (quantité)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Ex : 5"
+                  value={seuilGros}
+                  onChange={(e) => setSeuilGros(e.target.value.replace(/[^0-9.,]/g, ''))}
+                  className="w-full text-lg font-black p-3 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-black text-gray-700 mb-1">
+                  Prix de gros (par unité)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Ex : 2450"
+                  value={prixGros}
+                  onChange={(e) => setPrixGros(e.target.value.replace(/[^0-9.,]/g, ''))}
+                  className="w-full text-lg font-black p-3 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
+                />
+              </div>
+            </div>
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSeuilGros('');
+                  setPrixGros('');
+                }}
+                className="px-4 py-2.5 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs"
+              >
+                Effacer
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedModal(false)}
+                className="flex-1 py-2.5 rounded-2xl bg-[#6C5CE7] hover:bg-purple-700 text-white font-black text-sm shadow"
+              >
+                Valider
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

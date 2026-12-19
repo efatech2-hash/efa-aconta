@@ -22,6 +22,7 @@ import {
   downloadInventairePdf,
   type InventairePeriode,
 } from '../lib/inventaire';
+import { formatMontantExactFr, formatQtyFr, round2 } from '../lib/accord';
 import { BoutonRetour } from './BoutonRetour';
 
 interface InventaireViewProps {
@@ -102,10 +103,10 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
                 patron_id: p.patron_id || mainStoreId || activeBoutiqueId,
                 nom: p.nom || 'Article',
                 photo_url: p.photo_url || '',
-                prix_achat: Number(p.prix_achat) || 0,
-                prix_vente: Number(p.prix_vente) || 0,
-                stock_qte: Number(p.stock_qte) || 0,
-                seuil_alerte: Number(p.seuil_alerte) ?? 5,
+                prix_achat: round2(Number(p.prix_achat) || 0),
+                prix_vente: round2(Number(p.prix_vente) || 0),
+                stock_qte: round2(Number(p.stock_qte) || 0),
+                seuil_alerte: round2(Number(p.seuil_alerte) ?? 5),
                 categorie: p.categorie || 'Général',
                 status: p.status || 'active',
                 is_deleted: Boolean(p.is_deleted),
@@ -131,8 +132,8 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
                 boutique_id: v.boutique_id || activeBoutiqueId,
                 produit_id: v.produit_id || '',
                 produit_nom: v.produit_nom || '',
-                qte: Number(v.qte || v.quantite) || 1,
-                montant_total: Number(v.montant_total || v.montant) || 0,
+                qte: Number(v.qte ?? v.quantite) > 0 ? round2(Number(v.qte ?? v.quantite)) : 0,
+                montant_total: round2(Number(v.montant_total ?? v.montant) || 0),
                 client_nom: v.client_nom || '',
                 est_credit: Boolean(v.est_credit),
                 reste_a_payer: Number(v.reste_a_payer) || 0,
@@ -161,8 +162,8 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
                   boutique_id: t.boutique_id || activeBoutiqueId,
                   produit_id: t.produit_id || '',
                   produit_nom: t.produit_nom || '',
-                  qte: Number(t.qte || t.quantite) || 1,
-                  montant_total: Number(t.montant_total || t.montant) || 0,
+                  qte: Number(t.qte ?? t.quantite) > 0 ? round2(Number(t.qte ?? t.quantite)) : 0,
+                  montant_total: round2(Number(t.montant_total ?? t.montant) || 0),
                   client_nom: t.client_nom || '',
                   est_credit: Boolean(t.est_credit),
                   reste_a_payer: Number(t.reste_a_payer) || 0,
@@ -374,7 +375,7 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
                 Valeur totale du stock
               </span>
               <p className="text-2xl sm:text-3xl font-black text-emerald-900 mt-1">
-                {(report.valeurTotaleStock ?? 0).toLocaleString('fr-FR')} F CFA
+                {formatMontantExactFr(report.valeurTotaleStock ?? 0)} F CFA
               </p>
             </div>
             <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
@@ -512,11 +513,11 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
                               </span>
                             ) : item.statut === 'faible' ? (
                               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-100 text-orange-800 border border-orange-300 text-xs font-black">
-                                <span>{item.stockTheorique} — Stock faible</span>
+                                <span>{formatQtyFr(item.stockTheorique)} — Stock faible</span>
                               </span>
                             ) : (
                               <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-gray-100 text-gray-900 text-xs font-black">
-                                {item.stockTheorique}
+                                {formatQtyFr(item.stockTheorique)}
                               </span>
                             )}
                           </td>
@@ -524,10 +525,10 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
                           {report.canViewFinances && (
                             <>
                               <td className="py-3 px-3 sm:px-4 text-right whitespace-nowrap font-bold text-gray-700">
-                                {(item.prixVente ?? 0).toLocaleString('fr-FR')} F CFA
+                                {formatMontantExactFr(item.prixVente ?? 0)} F CFA
                               </td>
                               <td className="py-3 px-3 sm:px-4 text-right whitespace-nowrap font-black text-gray-900">
-                                {(item.valeurStockTheorique ?? 0).toLocaleString('fr-FR')} F CFA
+                                {formatMontantExactFr(item.valeurStockTheorique ?? 0)} F CFA
                               </td>
                             </>
                           )}
@@ -559,25 +560,61 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div
+                  className={`grid grid-cols-1 gap-3 ${
+                    report.bilan.totalApportsPatron > 0 && report.bilan.totalAchatsMarchandise > 0
+                      ? 'sm:grid-cols-2 lg:grid-cols-5'
+                      : report.bilan.totalApportsPatron > 0 || report.bilan.totalAchatsMarchandise > 0
+                        ? 'sm:grid-cols-2 lg:grid-cols-4'
+                        : 'sm:grid-cols-3'
+                  }`}
+                >
                   <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200">
                     <span className="text-xs font-black text-emerald-700 uppercase">
                       Total Ventes déclarées
                     </span>
                     <p className="text-xl sm:text-2xl font-black text-emerald-900 mt-1">
-                      {report.bilan.totalVentesDeclarees.toLocaleString('fr-FR')} F CFA
+                      {formatMontantExactFr(report.bilan.totalVentesDeclarees)} F CFA
                     </p>
                     <p className="text-[11px] font-bold text-emerald-700 mt-0.5">
                       {report.bilan.nbVentes} vente{report.bilan.nbVentes > 1 ? 's' : ''} sur la période
                     </p>
                   </div>
 
+                  {report.bilan.totalApportsPatron > 0 && (
+                    <div className="p-4 rounded-2xl bg-teal-50 border border-teal-200">
+                      <span className="text-xs font-black text-teal-700 uppercase">
+                        Apports Patron (entrées)
+                      </span>
+                      <p className="text-xl sm:text-2xl font-black text-teal-900 mt-1">
+                        +{formatMontantExactFr(report.bilan.totalApportsPatron)} F CFA
+                      </p>
+                      <p className="text-[11px] font-bold text-teal-700 mt-0.5">
+                        {report.bilan.nbApportsPatron} apport{report.bilan.nbApportsPatron > 1 ? 's' : ''} (hors ventes)
+                      </p>
+                    </div>
+                  )}
+
+                  {report.bilan.totalAchatsMarchandise > 0 && (
+                    <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200">
+                      <span className="text-xs font-black text-[#0984E3] uppercase">
+                        Achat de Marchandise
+                      </span>
+                      <p className="text-xl sm:text-2xl font-black text-[#0984E3] mt-1">
+                        {formatMontantExactFr(report.bilan.totalAchatsMarchandise)} F CFA
+                      </p>
+                      <p className="text-[11px] font-bold text-blue-700 mt-0.5">
+                        {report.bilan.nbAchatsMarchandise} achat{report.bilan.nbAchatsMarchandise > 1 ? 's' : ''} (hors dépenses simples)
+                      </p>
+                    </div>
+                  )}
+
                   <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200">
                     <span className="text-xs font-black text-rose-700 uppercase">
-                      Total Achats / Dépenses
+                      Total Dépenses simples
                     </span>
                     <p className="text-xl sm:text-2xl font-black text-rose-900 mt-1">
-                      {report.bilan.totalAchatsDepenses.toLocaleString('fr-FR')} F CFA
+                      {formatMontantExactFr(report.bilan.totalAchatsDepenses)} F CFA
                     </p>
                     <p className="text-[11px] font-bold text-rose-700 mt-0.5">
                       {report.bilan.nbDepenses} dépense{report.bilan.nbDepenses > 1 ? 's' : ''} sur la période
@@ -587,13 +624,13 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
                   <div
                     className={`p-4 rounded-2xl border ${
                       report.bilan.beneficePerte >= 0
-                        ? 'bg-blue-50 border-blue-200'
+                        ? 'bg-indigo-50 border-indigo-200'
                         : 'bg-red-50 border-red-200'
                     }`}
                   >
                     <span
                       className={`text-xs font-black uppercase flex items-center gap-1 ${
-                        report.bilan.beneficePerte >= 0 ? 'text-blue-700' : 'text-red-700'
+                        report.bilan.beneficePerte >= 0 ? 'text-indigo-700' : 'text-red-700'
                       }`}
                     >
                       {report.bilan.beneficePerte >= 0 ? (
@@ -605,13 +642,13 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
                     </span>
                     <p
                       className={`text-xl sm:text-2xl font-black mt-1 ${
-                        report.bilan.beneficePerte >= 0 ? 'text-blue-900' : 'text-red-800'
+                        report.bilan.beneficePerte >= 0 ? 'text-indigo-900' : 'text-red-800'
                       }`}
                     >
-                      {report.bilan.beneficePerte.toLocaleString('fr-FR')} F CFA
+                      {formatMontantExactFr(report.bilan.beneficePerte)} F CFA
                     </p>
                     <p className="text-[11px] font-bold text-gray-500 mt-0.5">
-                      Ventes − Achats / Dépenses
+                      Ventes − Dépenses simples
                     </p>
                   </div>
                 </div>

@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { db } from './db';
+import { formatQtyFr, round2 } from './accord';
 import type { Patron } from './types';
 
 export class TimeoutError extends Error {
@@ -439,8 +440,10 @@ export async function upsertProduitSafely(
       categorie: payload.categorie || 'Général',
       prix_vente: Number(payload.prix_vente) || 0,
       prix_achat: Number(payload.prix_achat) || 0,
-      stock_qte: Number(payload.stock_qte) || 0,
+      stock_qte: round2(Number(payload.stock_qte) || 0),
       seuil_alerte: Number(payload.seuil_alerte) ?? 5,
+      seuil_gros: payload.seuil_gros ?? null,
+      prix_gros: payload.prix_gros ?? null,
       photo_url: payload.photo_url || '',
       created_at: payload.created_at || new Date().toISOString(),
     });
@@ -474,7 +477,7 @@ export async function atomicDecrementProductStock(params: {
 }): Promise<AtomicStockResult> {
   const { productId, boutiqueId, qty, productName } = params;
   const client = params.client || supabase;
-  const needed = Math.max(0, Math.floor(Number(qty) || 0));
+  const needed = round2(Math.max(0, Number(qty) || 0));
 
   if (!productId || needed <= 0) {
     return { success: false, error: 'Quantité de vente invalide.' };
@@ -501,15 +504,19 @@ export async function atomicDecrementProductStock(params: {
 
         if (!rpcRes?.error && rpcRes?.data) {
           const payload = typeof rpcRes.data === 'string' ? JSON.parse(rpcRes.data) : rpcRes.data;
-          if (payload?.success === true && typeof payload.new_stock === 'number') {
+          const rpcNewStock = payload?.new_stock !== undefined ? round2(Number(payload.new_stock)) : NaN;
+          if (payload?.success === true && Number.isFinite(rpcNewStock)) {
             try {
-              await db.produits.update(productId, { stock_qte: payload.new_stock });
+              await db.produits.update(productId, { stock_qte: rpcNewStock });
             } catch {}
-            return { success: true, newStock: payload.new_stock };
+            return { success: true, newStock: rpcNewStock };
           }
           if (payload?.success === false) {
-            const avail = typeof payload.available_stock === 'number' ? payload.available_stock : 0;
-            if (typeof payload.available_stock === 'number') {
+            const avail =
+              payload?.available_stock !== undefined && Number.isFinite(Number(payload.available_stock))
+                ? round2(Number(payload.available_stock))
+                : 0;
+            if (payload?.available_stock !== undefined && Number.isFinite(Number(payload.available_stock))) {
               try {
                 await db.produits.update(productId, { stock_qte: avail });
               } catch {}
@@ -517,7 +524,7 @@ export async function atomicDecrementProductStock(params: {
             return {
               success: false,
               availableStock: avail,
-              error: `Stock insuffisant pour ${label} (${avail} restant${avail > 1 ? 's' : ''}, ${needed} demandé${needed > 1 ? 's' : ''}).`,
+              error: `Stock insuffisant, il reste ${formatQtyFr(avail)}`,
             };
           }
         }
@@ -546,25 +553,25 @@ export async function atomicDecrementProductStock(params: {
         }
 
         const remoteProd = readRes.data;
-        const freshStock = Math.max(0, Number(remoteProd.stock_qte) || 0);
+        const freshStock = round2(Math.max(0, Number(remoteProd.stock_qte) || 0));
 
-        if (freshStock < needed) {
+        if (freshStock + 1e-9 < needed) {
           try {
             await db.produits.update(productId, { stock_qte: freshStock });
           } catch {}
           return {
             success: false,
             availableStock: freshStock,
-            error: `Stock insuffisant pour ${label} (${freshStock} restant${freshStock > 1 ? 's' : ''}, ${needed} demandé${needed > 1 ? 's' : ''}).`,
+            error: `Stock insuffisant, il reste ${formatQtyFr(freshStock)}`,
           };
         }
 
-        const targetStock = freshStock - needed;
+        const targetStock = round2(Math.max(0, freshStock - needed));
         let updateQuery = client
           .from('produits')
           .update({ stock_qte: targetStock })
           .eq('id', productId)
-          .eq('stock_qte', freshStock);
+          .eq('stock_qte', remoteProd.stock_qte);
 
         if (boutiqueId && remoteProd.boutique_id) {
           updateQuery = updateQuery.eq('boutique_id', boutiqueId);
@@ -573,7 +580,7 @@ export async function atomicDecrementProductStock(params: {
         const updateRes: any = await withTimeout(updateQuery.select('id, stock_qte'), 4000);
 
         if (!updateRes?.error && Array.isArray(updateRes?.data) && updateRes.data.length > 0) {
-          const confirmedStock = Number(updateRes.data[0]?.stock_qte ?? targetStock);
+          const confirmedStock = round2(Number(updateRes.data[0]?.stock_qte ?? targetStock));
           // Miroir aconta_produits sans bloquer
           try {
             await withTimeout(
@@ -606,15 +613,15 @@ export async function atomicDecrementProductStock(params: {
   try {
     return await db.transaction('rw', db.produits, async () => {
       const localProd = await db.produits.get(productId);
-      const localStock = Math.max(0, Number(localProd?.stock_qte) || 0);
-      if (localProd && localStock < needed) {
+      const localStock = round2(Math.max(0, Number(localProd?.stock_qte) || 0));
+      if (localProd && localStock + 1e-9 < needed) {
         return {
           success: false,
           availableStock: localStock,
-          error: `Stock insuffisant pour ${label} (${localStock} restant${localStock > 1 ? 's' : ''}).`,
+          error: `Stock insuffisant, il reste ${formatQtyFr(localStock)}`,
         };
       }
-      const newLocalStock = Math.max(0, localStock - needed);
+      const newLocalStock = round2(Math.max(0, localStock - needed));
       if (localProd) {
         await db.produits.update(productId, { stock_qte: newLocalStock });
       }
@@ -636,12 +643,12 @@ export async function restoreProductStock(params: {
 }): Promise<void> {
   const { productId, boutiqueId, qty } = params;
   const client = params.client || supabase;
-  const addQty = Math.max(0, Math.floor(Number(qty) || 0));
+  const addQty = round2(Math.max(0, Number(qty) || 0));
   if (!productId || addQty <= 0) return;
 
   try {
     const localProd = await db.produits.get(productId);
-    let restoredStock = (Number(localProd?.stock_qte) || 0) + addQty;
+    let restoredStock = round2((Number(localProd?.stock_qte) || 0) + addQty);
 
     if (typeof navigator === 'undefined' || navigator.onLine) {
       const { data: remoteProd } = await client
@@ -649,8 +656,8 @@ export async function restoreProductStock(params: {
         .select('stock_qte, boutique_id')
         .eq('id', productId)
         .maybeSingle();
-      if (remoteProd && typeof remoteProd.stock_qte === 'number') {
-        restoredStock = remoteProd.stock_qte + addQty;
+      if (remoteProd && remoteProd.stock_qte !== undefined && remoteProd.stock_qte !== null) {
+        restoredStock = round2((Number(remoteProd.stock_qte) || 0) + addQty);
         let upd = client.from('produits').update({ stock_qte: restoredStock }).eq('id', productId);
         if (boutiqueId && remoteProd.boutique_id) {
           upd = upd.eq('boutique_id', boutiqueId);

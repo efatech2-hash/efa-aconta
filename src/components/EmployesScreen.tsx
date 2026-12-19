@@ -19,12 +19,12 @@ import {
   Pencil,
   X,
 } from 'lucide-react';
-import type { Patron, Employe, Genre } from '../lib/types';
+import type { Patron, Employe, Genre, EmployeRole } from '../lib/types';
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
 import { hashPin } from '../lib/security';
 import { speakFrench } from '../lib/speech';
-import { getAccord } from '../lib/accord';
+import { getAccord, getEmployeRoleLabel, normalizeEmployeRole } from '../lib/accord';
 import { BoutonRetour } from './BoutonRetour';
 import {
   takePhotoFromCamera,
@@ -71,6 +71,8 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
   const [showAddConfirmPin, setShowAddConfirmPin] = useState(false);
   const [showPatronPin, setShowPatronPin] = useState(false);
   const [genre, setGenre] = useState<Genre>('femme'); // Genre obligatoire
+  const [roleEmploye, setRoleEmploye] = useState<EmployeRole>('vendeur'); // Caissier ou Vendeur (pas de Gérant)
+  const [autoriserNegociation, setAutoriserNegociation] = useState<boolean>(false); // Défaut décoché
   const [photoUrl, setPhotoUrl] = useState<string | undefined>(undefined); // Photo optionnelle
   const [isLoading, setIsLoading] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -302,14 +304,15 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
         is_active: true,
         genre,
         photo_url: photoUrl,
-        role: 'vendeuse',
+        role: roleEmploye,
+        autoriser_negociation: autoriserNegociation,
         subscription_status: patron.subscription_status || 'trial',
         created_at: new Date().toISOString(),
       };
 
-      // 1. Enregistrement obligatoire sur Supabase table 'employes' (bloque si échec)
+      // 1. Enregistrement obligatoire sur Supabase table 'employes' (fallback sans autoriser_negociation si migration SQL pas encore passée)
       if (typeof navigator !== 'undefined' && navigator.onLine) {
-        const { error: empErr } = await supabase.from('employes').insert([{
+        const insertPayload: Record<string, any> = {
           id: empId,
           boutique_id: patron.id,
           patron_id: mainStoreId || patron.id,
@@ -326,9 +329,21 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
           genre: newEmploye.genre,
           photo_url: newEmploye.photo_url || null,
           role: newEmploye.role,
+          autoriser_negociation: Boolean(newEmploye.autoriser_negociation),
           subscription_status: newEmploye.subscription_status,
           created_at: newEmploye.created_at,
-        }]);
+        };
+        let { error: empErr } = await supabase.from('employes').insert([insertPayload]);
+        if (
+          empErr &&
+          (empErr.code === 'PGRST204' ||
+            empErr.code === '42703' ||
+            String(empErr.message || '').includes('autoriser_negociation'))
+        ) {
+          delete insertPayload.autoriser_negociation;
+          const retry = await supabase.from('employes').insert([insertPayload]);
+          empErr = retry.error;
+        }
 
         if (empErr) {
           console.error('[EmployesScreen] Erreur Supabase:', empErr);
@@ -343,16 +358,17 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
       await db.employes.put(newEmploye);
       await queueSyncItem('employes', 'insert', empId, newEmploye);
 
+      const createdRoleLabel = getEmployeRoleLabel(roleEmploye, genre);
+
       // MODIF 1: Log historique création employé
       logAction({
         patron_id: patron.id,
         action_type: 'creation_employe',
-        description: `Création du compte employé ${newEmploye.nom} (${genre === 'femme' ? 'Vendeuse' : 'Vendeur'}) par Patron`,
+        description: `Création du compte employé ${newEmploye.nom} (${createdRoleLabel}) par Patron`,
       }).catch(console.error);
 
-      const empAccord = getAccord(genre);
-      speakFrench(`${empAccord.titreVendeur} ${newEmploye.nom} ajouté(e) avec succès !`);
-      setFeedback(`${empAccord.titreVendeur} "${newEmploye.nom}" ajouté(e) avec succès.`);
+      speakFrench(`${createdRoleLabel} ${newEmploye.nom} ajouté(e) avec succès !`);
+      setFeedback(`${createdRoleLabel} "${newEmploye.nom}" ajouté(e) avec succès.`);
 
       // Nettoyage formulaire et brouillon persistant
       clearFormState('new_employe');
@@ -360,6 +376,8 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
       setPhoneNumber('');
       setPin('');
       setConfirmPin('');
+      setRoleEmploye('vendeur');
+      setAutoriserNegociation(false);
       setPhotoUrl(undefined);
       onRefresh();
     } catch (err) {
@@ -417,6 +435,40 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
     } catch (err) {
       console.error('Erreur mise à jour statut employé:', err);
       setFeedback('Erreur lors du changement de statut.');
+    }
+  };
+
+  // Toggle "Autoriser la négociation" par employé à tout moment
+  const handleToggleNegociation = async (emp: Employe) => {
+    const nextVal = !Boolean(emp.autoriser_negociation);
+    try {
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        const { error } = await supabase
+          .from('employes')
+          .update({ autoriser_negociation: nextVal })
+          .eq('id', emp.id);
+        if (
+          error &&
+          !(
+            error.code === 'PGRST204' ||
+            error.code === '42703' ||
+            String(error.message || '').includes('autoriser_negociation')
+          )
+        ) {
+          console.warn('[EmployesScreen] Note update autoriser_negociation Supabase:', error);
+        }
+      }
+      await db.employes.update(emp.id, { autoriser_negociation: nextVal });
+      await queueSyncItem('employes', 'update', emp.id, { autoriser_negociation: nextVal });
+      setFeedback(
+        nextVal
+          ? `Négociation de prix autorisée pour ${emp.nom}.`
+          : `Prix fixe réactivé pour ${emp.nom}.`
+      );
+      onRefresh();
+    } catch (err) {
+      console.error('Erreur mise à jour négociation:', err);
+      setFeedback('Erreur lors de la mise à jour de la négociation.');
     }
   };
 
@@ -680,7 +732,7 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
                     </div>
 
                     <p className="text-xs font-bold text-gray-500">
-                      {empAccord.titreVendeur} • {emp.phone_full || emp.telephone}
+                      {getEmployeRoleLabel(emp.role, emp.genre)} • {emp.phone_full || emp.telephone}
                     </p>
 
                     {/* EN DESSOUS DU NOM: Vrai Code PIN + icône œil */}
@@ -698,6 +750,19 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
                         {isPinShown ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4 text-[#0A53FF]" />}
                       </button>
                     </div>
+
+                    {/* Case à cocher anti-fraude : Autoriser la négociation */}
+                    <label className="inline-flex items-center gap-2 pt-1 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(emp.autoriser_negociation)}
+                        onChange={() => handleToggleNegociation(emp)}
+                        className="w-4 h-4 rounded accent-[#6C5CE7] cursor-pointer"
+                      />
+                      <span className="text-xs font-bold text-gray-700">
+                        Autoriser la négociation
+                      </span>
+                    </label>
                   </div>
                 </div>
 
@@ -755,10 +820,10 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
             </h3>
           </div>
 
-          {/* GENRE UNIQUE : ACCUEIL PERSONNALISÉ & RÔLE (UN SEUL SELECTEUR H/F) */}
+          {/* GENRE UNIQUE (H/F) + RÔLE (CAISSIER / VENDEUR) */}
           <div>
             <label className="block text-sm font-black text-gray-800 mb-2">
-              Genre de l'employé(e) (pour l'accueil personnalisé) : *
+              Genre de l'employé(e) : *
             </label>
             <div className="grid grid-cols-2 gap-3">
               <button
@@ -771,7 +836,7 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
                 }`}
               >
                 <span className="text-2xl">👩</span>
-                <span>Femme (Vendeuse)</span>
+                <span>Femme ({getEmployeRoleLabel(roleEmploye, 'femme')})</span>
               </button>
 
               <button
@@ -784,10 +849,75 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
                 }`}
               >
                 <span className="text-2xl">👨</span>
-                <span>Homme (Vendeur)</span>
+                <span>Homme ({getEmployeRoleLabel(roleEmploye, 'homme')})</span>
               </button>
             </div>
           </div>
+
+          {/* RÔLE : Vendeur / Caissier / Gérant */}
+          <div>
+            <label className="block text-sm font-black text-gray-800 mb-2">
+              Rôle de l'employé(e) : *
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <button
+                type="button"
+                onClick={() => setRoleEmploye('vendeur')}
+                className={`py-3 px-4 rounded-2xl border-2 font-black text-sm sm:text-base flex flex-col items-center justify-center transition active:scale-95 touch-manipulation cursor-pointer ${
+                  roleEmploye === 'vendeur'
+                    ? 'border-[#6C5CE7] bg-purple-100 text-[#6C5CE7] shadow-md ring-2 ring-purple-200'
+                    : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                <span>{genre === 'femme' ? 'Vendeuse' : 'Vendeur'}</span>
+                <span className="text-[10px] font-bold opacity-80">Vendre + Mes ventes</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setRoleEmploye('caissier')}
+                className={`py-3 px-4 rounded-2xl border-2 font-black text-sm sm:text-base flex flex-col items-center justify-center transition active:scale-95 touch-manipulation cursor-pointer ${
+                  roleEmploye === 'caissier'
+                    ? 'border-blue-600 bg-blue-100 text-blue-700 shadow-md ring-2 ring-blue-200'
+                    : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                <span>{genre === 'femme' ? 'Caissière' : 'Caissier'}</span>
+                <span className="text-[10px] font-bold opacity-80">Vendre + Mon Argent</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setRoleEmploye('gerant')}
+                className={`py-3 px-4 rounded-2xl border-2 font-black text-sm sm:text-base flex flex-col items-center justify-center transition active:scale-95 touch-manipulation cursor-pointer ${
+                  roleEmploye === 'gerant'
+                    ? 'border-emerald-600 bg-emerald-100 text-emerald-800 shadow-md ring-2 ring-emerald-200'
+                    : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                <span>{genre === 'femme' ? 'Gérante' : 'Gérant'}</span>
+                <span className="text-[10px] font-bold opacity-80">Vendre + Caisse + Stock + Historique</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Checkbox Autoriser la négociation (décochée par défaut) */}
+          <label className="flex items-center gap-3 p-3.5 rounded-2xl bg-gray-50 border-2 border-gray-200 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={autoriserNegociation}
+              onChange={(e) => setAutoriserNegociation(e.target.checked)}
+              className="w-5 h-5 rounded accent-[#6C5CE7] cursor-pointer"
+            />
+            <div>
+              <span className="block text-sm font-black text-gray-900">
+                Autoriser la négociation
+              </span>
+              <span className="block text-xs font-bold text-gray-500">
+                Décoché = prix fixe dans le panier (anti-fraude)
+              </span>
+            </div>
+          </label>
 
           {/* PHOTO PROFIL OPTIONNELLE : CAPACITOR IN-APP CAMERA SANS RESET APP */}
           <div className="flex items-center gap-3 py-1">

@@ -21,7 +21,15 @@ import type { Produit, Patron, VenteItem, CurrentUser, Credit } from '../lib/typ
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
 import { speakFrench } from '../lib/speech';
-import { getAccord } from '../lib/accord';
+import {
+  getAccord,
+  getEmployeRoleLabel,
+  formatQtyFr,
+  formatMontantExactFr,
+  parseDecimalInput,
+  round2,
+  getEffectiveUnitPrice,
+} from '../lib/accord';
 import { VocalInput } from './VocalInput';
 import { logAction } from '../lib/historique';
 import { BoutonRetour } from './BoutonRetour';
@@ -51,9 +59,15 @@ interface VendreScreenProps {
 
 interface CartItem extends VenteItem {
   stockMax: number;
+  prix_vente_base: number;
+  seuil_gros?: number | null;
+  prix_gros?: number | null;
+  isWholesale?: boolean;
+  qtyInput?: string;
 }
 
 const VENDRE_PAGE_SIZE = 24;
+const QUICK_QTYS = [0.25, 0.5, 1, 2];
 
 interface VendreProductTileProps {
   prod: Produit;
@@ -90,7 +104,7 @@ const VendreProductTile = React.memo<VendreProductTileProps>(({ prod, onAdd }) =
 
         {isStockBas && !isRupture && (
           <span className="absolute top-1 left-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-red-600 text-white animate-pulse shadow">
-            ⚠️ Stock bas ({prod.stock_qte})
+            ⚠️ Stock bas ({formatQtyFr(prod.stock_qte)})
           </span>
         )}
 
@@ -102,7 +116,7 @@ const VendreProductTile = React.memo<VendreProductTileProps>(({ prod, onAdd }) =
 
         {!isStockBas && !isRupture && (
           <span className="absolute top-1 right-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-gray-900/80 text-white">
-            {prod.stock_qte} dispo
+            {formatQtyFr(prod.stock_qte)} dispo
           </span>
         )}
       </div>
@@ -112,8 +126,13 @@ const VendreProductTile = React.memo<VendreProductTileProps>(({ prod, onAdd }) =
           {prod.nom}
         </h4>
         <p className="text-base font-black text-[#00B894] mt-0.5">
-          {prod.prix_vente.toLocaleString('fr-FR')} F
+          {formatMontantExactFr(prod.prix_vente)} F
         </p>
+        {Number(prod.seuil_gros) > 0 && Number(prod.prix_gros) > 0 && (
+          <p className="text-[10px] font-bold text-[#6C5CE7] mt-0.5 line-clamp-1">
+            Gros dès {formatQtyFr(prod.seuil_gros)} : {formatMontantExactFr(prod.prix_gros)} F
+          </p>
+        )}
       </div>
     </button>
   );
@@ -137,21 +156,37 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [visibleCount, setVisibleCount] = useState<number>(VENDRE_PAGE_SIZE);
   const [isBlockedUser, setIsBlockedUser] = useState<boolean>(false);
+  const [canNegotiate, setCanNegotiate] = useState<boolean>(
+    currentUser.role === 'patron' || Boolean(currentUser.autoriser_negociation)
+  );
   const [saleError, setSaleError] = useState<string | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
-  // Vérification si employé bloqué ou supprimé
+  // Vérification si employé bloqué/supprimé + autorisation négociation en direct
   useEffect(() => {
-    if (currentUser.role !== 'patron') {
-      db.employes.get(currentUser.id).then((emp) => {
-        if (emp && (emp.is_blocked || emp.status === 'blocked' || emp.is_active === false || emp.is_deleted || emp.status === 'deleted')) {
+    if (currentUser.role === 'patron') {
+      setCanNegotiate(true);
+      return;
+    }
+    setCanNegotiate(Boolean(currentUser.autoriser_negociation));
+    db.employes.get(currentUser.id).then((emp) => {
+      if (emp) {
+        if (emp.is_blocked || emp.status === 'blocked' || emp.is_active === false || emp.is_deleted || emp.status === 'deleted') {
           setIsBlockedUser(true);
         }
-      }).catch(console.error);
-    }
-  }, [currentUser.id, currentUser.role]);
+        setCanNegotiate(Boolean(emp.autoriser_negociation));
+      }
+    }).catch(console.error);
+  }, [currentUser.id, currentUser.role, currentUser.autoriser_negociation]);
 
   const accord = useMemo(() => getAccord(currentUser.genre), [currentUser.genre]);
+  const sellerRoleLabel = useMemo(
+    () =>
+      currentUser.role === 'patron'
+        ? accord.titrePatron
+        : getEmployeRoleLabel(currentUser.role, currentUser.genre),
+    [currentUser.role, currentUser.genre, accord.titrePatron]
+  );
 
   // Filtrage mémoïsé des produits par recherche manuelle ou vocale (sur TOUS les produits)
   const filteredProducts = useMemo(() => {
@@ -213,91 +248,175 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     reste: number;
   } | null>(null);
 
+  // Recalcule une ligne du panier avec prix de gros automatique (sans arrondi entier)
+  const buildUpdatedCartItem = useCallback((item: CartItem, nextQty: number, nextInput?: string): CartItem => {
+    const cleanQty = round2(nextQty);
+    const { unitPrice, isWholesale } = getEffectiveUnitPrice(
+      {
+        prix_vente: item.prix_vente_base,
+        seuil_gros: item.seuil_gros,
+        prix_gros: item.prix_gros,
+      },
+      cleanQty
+    );
+    const crossedWholesaleBoundary = Boolean(item.isWholesale) !== isWholesale;
+    const finalUnitPrice = !canNegotiate || crossedWholesaleBoundary
+      ? unitPrice
+      : item.prix_unitaire_negocie;
+    const clampedUnitPrice =
+      isWholesale && currentUser.role !== 'patron' && Number(item.prix_gros) > 0
+        ? Math.max(round2(Number(item.prix_gros)), finalUnitPrice)
+        : finalUnitPrice;
+
+    return {
+      ...item,
+      qte: cleanQty,
+      qtyInput: nextInput !== undefined ? nextInput : formatQtyFr(cleanQty),
+      prix_unitaire_negocie: clampedUnitPrice,
+      isWholesale,
+      sous_total: round2(cleanQty * clampedUnitPrice),
+    };
+  }, [canNegotiate, currentUser.role]);
+
   // Ajout d'un produit au panier
   const handleAddToCart = useCallback((prod: Produit) => {
-    if (prod.stock_qte <= 0) {
+    const prodStock = round2(Number(prod.stock_qte) || 0);
+    if (prodStock <= 0) {
       speakFrench('Attention, ce produit est en rupture de stock.');
       return;
     }
 
+    setSaleError(null);
     setCart((prev) => {
       const existing = prev.find((item) => item.produit_id === prod.id);
       if (existing) {
-        if (existing.qte >= prod.stock_qte) {
-          speakFrench('Quantité maximale en stock atteinte.');
+        const nextQty = round2(existing.qte + 1);
+        if (nextQty > prodStock + 1e-9) {
+          const msg = `Stock insuffisant, il reste ${formatQtyFr(prodStock)}`;
+          setSaleError(msg);
+          speakFrench(msg);
           return prev;
         }
         return prev.map((item) =>
           item.produit_id === prod.id
-            ? {
-                ...item,
-                qte: item.qte + 1,
-                sous_total: (item.qte + 1) * item.prix_unitaire_negocie,
-              }
+            ? buildUpdatedCartItem({ ...item, stockMax: prodStock }, nextQty)
             : item
         );
       } else {
+        const initialQty = prodStock >= 1 ? 1 : prodStock;
+        const { unitPrice, isWholesale } = getEffectiveUnitPrice(prod, initialQty);
         return [
           ...prev,
           {
             id: 'item-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
             produit_id: prod.id,
             produit_nom: prod.nom,
-            qte: 1,
-            prix_unitaire_negocie: prod.prix_vente, // Négociable par défaut au prix catalogue
-            sous_total: prod.prix_vente,
-            stockMax: prod.stock_qte,
+            qte: initialQty,
+            qtyInput: formatQtyFr(initialQty),
+            prix_vente_base: round2(Number(prod.prix_vente) || 0),
+            seuil_gros: prod.seuil_gros ?? null,
+            prix_gros: prod.prix_gros ?? null,
+            isWholesale,
+            prix_unitaire_negocie: unitPrice,
+            sous_total: round2(initialQty * unitPrice),
+            stockMax: prodStock,
           },
         ];
       }
     });
 
     speakFrench(`${prod.nom} ajouté au panier`);
-  }, []);
+  }, [buildUpdatedCartItem]);
 
-  // Mise à jour de quantité
+  // Mise à jour de quantité par delta (-1 / +1)
   const handleUpdateQty = useCallback((produitId: string, delta: number) => {
+    setSaleError(null);
     setCart((prev) =>
-      prev
-        .map((item) => {
-          if (item.produit_id === produitId) {
-            const newQte = Math.max(1, Math.min(item.stockMax, item.qte + delta));
-            return {
-              ...item,
-              qte: newQte,
-              sous_total: newQte * item.prix_unitaire_negocie,
-            };
-          }
+      prev.map((item) => {
+        if (item.produit_id !== produitId) return item;
+        const rawNext = round2(item.qte + delta);
+        if (rawNext <= 0) return item;
+        if (rawNext > item.stockMax + 1e-9) {
+          setSaleError(`Stock insuffisant, il reste ${formatQtyFr(item.stockMax)}`);
           return item;
-        })
-        .filter((item) => item.qte > 0)
+        }
+        return buildUpdatedCartItem(item, rawNext);
+      })
     );
-  }, []);
+  }, [buildUpdatedCartItem]);
 
-  // NÉGOCIATION DE PRIX : modification libre du prix unitaire
+  // Bouton rapide quantité décimale (0,25 | 0,5 | 1 | 2)
+  const handleSetQuickQty = useCallback((produitId: string, qty: number) => {
+    const cleanQty = round2(qty);
+    setSaleError(null);
+    setCart((prev) =>
+      prev.map((item) => {
+        if (item.produit_id !== produitId) return item;
+        if (cleanQty > item.stockMax + 1e-9) {
+          setSaleError(`Stock insuffisant, il reste ${formatQtyFr(item.stockMax)}`);
+          return item;
+        }
+        return buildUpdatedCartItem(item, cleanQty);
+      })
+    );
+  }, [buildUpdatedCartItem]);
+
+  // Saisie manuelle décimale ("0,5" ou "0.5")
+  const handleManualQtyChange = useCallback((produitId: string, rawVal: string) => {
+    const sanitized = rawVal.replace(/[^0-9.,]/g, '');
+    setSaleError(null);
+    setCart((prev) =>
+      prev.map((item) => {
+        if (item.produit_id !== produitId) return item;
+        const parsed = parseDecimalInput(sanitized);
+        if (sanitized === '' || isNaN(parsed)) {
+          return { ...item, qtyInput: sanitized };
+        }
+        const cleanQty = round2(parsed);
+        if (cleanQty <= 0) {
+          return { ...item, qtyInput: sanitized };
+        }
+        if (cleanQty > item.stockMax + 1e-9) {
+          setSaleError(`Stock insuffisant, il reste ${formatQtyFr(item.stockMax)}`);
+          return { ...item, qtyInput: sanitized, qte: cleanQty };
+        }
+        return buildUpdatedCartItem(item, cleanQty, sanitized);
+      })
+    );
+  }, [buildUpdatedCartItem]);
+
+  // NÉGOCIATION DE PRIX : autorisée UNIQUEMENT pour Patron ou employé autorisé par Patron
   const handleUpdatePrice = useCallback((produitId: string, newPriceStr: string) => {
-    const newPrice = Math.max(0, parseInt(newPriceStr, 10) || 0);
+    if (!canNegotiate) return;
+    const parsed = parseDecimalInput(newPriceStr);
+    const rawNewPrice = isNaN(parsed) ? 0 : round2(Math.max(0, parsed));
     setCart((prev) =>
       prev.map((item) => {
         if (item.produit_id === produitId) {
+          const minAllowed =
+            item.isWholesale && currentUser.role !== 'patron' && Number(item.prix_gros) > 0
+              ? round2(Number(item.prix_gros))
+              : 0;
+          const newPrice = Math.max(minAllowed, rawNewPrice);
           return {
             ...item,
             prix_unitaire_negocie: newPrice,
-            sous_total: item.qte * newPrice,
+            sous_total: round2(item.qte * newPrice),
           };
         }
         return item;
       })
     );
-  }, []);
+  }, [canNegotiate, currentUser.role]);
 
   const handleRemoveItem = useCallback((produitId: string) => {
+    setSaleError(null);
     setCart((prev) => prev.filter((item) => item.produit_id !== produitId));
   }, []);
 
-  // Total général panier mémoïsé
+  // Total général panier mémoïsé (exact, sans arrondi entier)
   const totalGeneral = useMemo(
-    () => cart.reduce((sum, item) => sum + item.sous_total, 0),
+    () => round2(cart.reduce((sum, item) => sum + item.sous_total, 0)),
     [cart]
   );
 
@@ -326,7 +445,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     doc.text('TICKET DE CAISSE OFFICIEL', 40, 15, { align: 'center' });
     doc.text(`Ticket N° : ${ticketId}`, 40, 19, { align: 'center' });
     doc.text(`Date : ${dateStr}`, 40, 23, { align: 'center' });
-    doc.text(`${accord.titreVendeur} : ${currentUser.nom}`, 40, 27, { align: 'center' });
+    doc.text(`${sellerRoleLabel} : ${currentUser.nom}`, 40, 27, { align: 'center' });
 
     if (clientNom.trim()) {
       doc.setFont('helvetica', 'bold');
@@ -341,7 +460,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     doc.setFontSize(7.5);
     doc.setFont('helvetica', 'bold');
     doc.text('ARTICLE', 5, y);
-    doc.text('QTÉ x PRIX', 45, y);
+    doc.text('QTÉ x PRIX', 43, y);
     doc.text('TOTAL', 75, y, { align: 'right' });
 
     y += 4;
@@ -349,8 +468,8 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
 
     cart.forEach((item) => {
       doc.text(item.produit_nom.substring(0, 18), 5, y);
-      doc.text(`${item.qte} x ${item.prix_unitaire_negocie}F`, 45, y);
-      doc.text(`${item.sous_total}F`, 75, y, { align: 'right' });
+      doc.text(`${formatQtyFr(item.qte)} x ${formatMontantExactFr(item.prix_unitaire_negocie)}F`, 43, y);
+      doc.text(`${formatMontantExactFr(item.sous_total)}F`, 75, y, { align: 'right' });
       y += 5;
     });
 
@@ -361,14 +480,14 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
     doc.text('TOTAL :', 5, y);
-    doc.text(`${totalGeneral.toLocaleString('fr-FR')} F CFA`, 75, y, { align: 'right' });
+    doc.text(`${formatMontantExactFr(totalGeneral)} F CFA`, 75, y, { align: 'right' });
 
     y += 6;
     doc.setFontSize(8);
     if (isCreditSale) {
       doc.text('MODE : VENTE À CRÉDIT', 5, y);
       y += 4;
-      doc.text(`Reste à payer : ${reste.toLocaleString('fr-FR')} F`, 5, y);
+      doc.text(`Reste à payer : ${formatMontantExactFr(reste)} F`, 5, y);
     } else {
       doc.text('MODE : COMPTANT (PAYÉ)', 5, y);
     }
@@ -401,16 +520,57 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     }
 
     setSaleError(null);
+
+    // Vérification stricte des quantités décimales et du stock disponible avant enregistrement
+    for (const item of cart) {
+      const cleanQty = round2(item.qte);
+      if (!Number.isFinite(cleanQty) || cleanQty <= 0) {
+        const msg = `Quantité invalide pour ${item.produit_nom}.`;
+        setSaleError(msg);
+        return;
+      }
+      const prod = products.find((p) => p.id === item.produit_id);
+      const available = round2(Number(prod?.stock_qte ?? item.stockMax) || 0);
+      if (cleanQty > available + 1e-9) {
+        const msg = `Stock insuffisant, il reste ${formatQtyFr(available)}`;
+        setSaleError(msg);
+        speakFrench(msg);
+        return;
+      }
+    }
+
     setIsLoading(true);
 
-    const cartSnapshot = [...cart];
-    const totalSnapshot = totalGeneral;
+    const cartSnapshot = cart.map((item) => {
+      const cleanQty = round2(item.qte);
+      const { unitPrice, isWholesale } = getEffectiveUnitPrice(
+        {
+          prix_vente: item.prix_vente_base,
+          seuil_gros: item.seuil_gros,
+          prix_gros: item.prix_gros,
+        },
+        cleanQty
+      );
+      const finalUnitPrice = !canNegotiate
+        ? unitPrice
+        : isWholesale && currentUser.role !== 'patron' && Number(item.prix_gros) > 0
+        ? Math.max(round2(Number(item.prix_gros)), item.prix_unitaire_negocie)
+        : item.prix_unitaire_negocie;
+      return {
+        ...item,
+        qte: cleanQty,
+        isWholesale,
+        prix_unitaire_negocie: finalUnitPrice,
+        sous_total: round2(cleanQty * finalUnitPrice),
+      };
+    });
+    const totalSnapshot = round2(cartSnapshot.reduce((sum, item) => sum + item.sous_total, 0));
     const clientNomSnapshot = clientNom.trim();
     const ticketId = generatePrefixedId('tck');
     const nowIso = new Date().toISOString();
-    const rawParsedReste = parseInt(resteAPayer, 10);
+    const rawParsedReste = parseDecimalInput(resteAPayer);
     const parsedReste = creditMode
-      ? Math.min(totalSnapshot, Math.max(0, isNaN(rawParsedReste) || rawParsedReste <= 0 ? totalSnapshot : rawParsedReste))
+      ? round2(Math.min(totalSnapshot, Math.max(0, isNaN(rawParsedReste) || rawParsedReste <= 0 ? totalSnapshot : rawParsedReste)))
       : 0;
 
     // RÈGLE 1 & 3 : patron_id = patron principal (Boutique 1), boutique_id = boutique active (btq_... ou btq_sub_...)
@@ -450,8 +610,8 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
         }
 
         const confirmedNewStock = typeof resStock.newStock === 'number'
-          ? resStock.newStock
-          : Math.max(0, (products.find((p) => p.id === item.produit_id)?.stock_qte ?? 0) - item.qte);
+          ? round2(resStock.newStock)
+          : round2(Math.max(0, (Number(products.find((p) => p.id === item.produit_id)?.stock_qte) || 0) - item.qte));
 
         reservedStockItems.push({
           productId: item.produit_id,
@@ -495,7 +655,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
         const resolvedClient = clientNomSnapshot || (creditMode ? 'Sans nom' : 'Client Comptant');
         const stockMeta = confirmedStockMap.get(item.produit_id);
         const currentProd = products.find((p) => p.id === item.produit_id);
-        const newStock = stockMeta?.newStock ?? Math.max(0, (currentProd?.stock_qte ?? 0) - item.qte);
+        const newStock = stockMeta?.newStock ?? round2(Math.max(0, (Number(currentProd?.stock_qte) || 0) - item.qte));
 
         const saleRecord = {
           id: venteId,
@@ -616,9 +776,9 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
       }
 
       // Solde local Dexie optimiste immédiat pour cette boutique uniquement
-      const montantEntreEnCaisse = creditMode ? Math.max(0, totalSnapshot - parsedReste) : totalSnapshot;
+      const montantEntreEnCaisse = creditMode ? round2(Math.max(0, totalSnapshot - parsedReste)) : totalSnapshot;
       if (montantEntreEnCaisse > 0) {
-        const optimisticSolde = (Number(patron.solde) || 0) + montantEntreEnCaisse;
+        const optimisticSolde = round2((Number(patron.solde) || 0) + montantEntreEnCaisse);
         patron.solde = optimisticSolde;
         try {
           await db.patrons.update(activeBoutiqueId, { solde: optimisticSolde });
@@ -771,8 +931,8 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
           }
 
           const saleDescription = cartSnapshot.length === 1
-            ? `Vente ${cartSnapshot[0].qte}x ${cartSnapshot[0].produit_nom} à ${cartSnapshot[0].sous_total}F par ${currentUser.role === 'patron' ? 'Patron' : (currentUser.prenom || currentUser.nom)}`
-            : `Vente panier (${cartSnapshot.map((c) => `${c.qte}x ${c.produit_nom}`).join(', ')}) total ${totalSnapshot}F par ${currentUser.role === 'patron' ? 'Patron' : (currentUser.prenom || currentUser.nom)}`;
+            ? `Vente ${formatQtyFr(cartSnapshot[0].qte)}x ${cartSnapshot[0].produit_nom} à ${formatMontantExactFr(cartSnapshot[0].sous_total)}F par ${currentUser.role === 'patron' ? 'Patron' : (currentUser.prenom || currentUser.nom)}`
+            : `Vente panier (${cartSnapshot.map((c) => `${formatQtyFr(c.qte)}x ${c.produit_nom}`).join(', ')}) total ${formatMontantExactFr(totalSnapshot)}F par ${currentUser.role === 'patron' ? 'Patron' : (currentUser.prenom || currentUser.nom)}`;
 
           postWriteTasks.push(
             logAction({
@@ -814,17 +974,17 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
   const handleShareWhatsAppTicket = () => {
     if (!generatedTicket) return;
     const itemsSummary = generatedTicket.items
-      .map((it) => `• ${it.qte}x ${it.produit_nom} = ${it.sous_total} F`)
+      .map((it) => `• ${formatQtyFr(it.qte)}x ${it.produit_nom} = ${formatMontantExactFr(it.sous_total)} F`)
       .join('\n');
 
     const msg = encodeURIComponent(
       `🧾 *TICKET DE CAISSE - ${patron.nom_boutique}*\n` +
       `Ticket N°: ${generatedTicket.ticketId}\n` +
       `Client: ${generatedTicket.clientNom}\n` +
-      `${accord.titreVendeur}: ${currentUser.nom}\n\n` +
+      `${sellerRoleLabel}: ${currentUser.nom}\n\n` +
       `*Détails articles:*\n${itemsSummary}\n\n` +
-      `*TOTAL:* ${generatedTicket.total.toLocaleString('fr-FR')} F CFA\n` +
-      (generatedTicket.estCredit ? `⚠️ Crédit restant: ${generatedTicket.reste.toLocaleString('fr-FR')} F\n` : `✅ Payé comptant\n`) +
+      `*TOTAL:* ${formatMontantExactFr(generatedTicket.total)} F CFA\n` +
+      (generatedTicket.estCredit ? `⚠️ Crédit restant: ${formatMontantExactFr(generatedTicket.reste)} F\n` : `✅ Payé comptant\n`) +
       `\nMerci pour votre fidélité !`
     );
 
@@ -901,7 +1061,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
               <div className="flex justify-between font-bold text-sm text-gray-600">
                 <span>Total réglé :</span>
                 <span className="font-black text-gray-900 text-base">
-                  {generatedTicket.total.toLocaleString('fr-FR')} F CFA
+                  {formatMontantExactFr(generatedTicket.total)} F CFA
                 </span>
               </div>
               <div className="flex justify-between font-bold text-xs text-gray-500">
@@ -956,13 +1116,19 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
       {/* CORRECTION 4: MESSAGE VIDE VERT + REDIRECTION VERS STOCK */}
       {products.length === 0 ? (
         <div className="min-h-[55vh] flex flex-col items-center justify-center text-center p-6 sm:p-12 bg-emerald-50/50 border-2 border-dashed border-emerald-300 rounded-3xl my-6 animate-in fade-in">
-          <button
-            type="button"
-            onClick={onGoToStock}
-            className="text-xl sm:text-2xl md:text-3xl font-black text-[#10B981] hover:underline cursor-pointer transition p-4 max-w-2xl leading-relaxed focus:outline-none"
-          >
-            📦 Aucun article en stock. Cliquez ici pour enregistrer vos articles dans Stock →
-          </button>
+          {currentUser.role === 'patron' && onGoToStock ? (
+            <button
+              type="button"
+              onClick={onGoToStock}
+              className="text-xl sm:text-2xl md:text-3xl font-black text-[#10B981] hover:underline cursor-pointer transition p-4 max-w-2xl leading-relaxed focus:outline-none"
+            >
+              📦 Aucun article en stock. Cliquez ici pour enregistrer vos articles dans Stock →
+            </button>
+          ) : (
+            <p className="text-lg sm:text-2xl font-black text-[#10B981] p-4 max-w-2xl leading-relaxed">
+              📦 Aucun article en stock pour le moment. Demandez au Patron d'ajouter les articles.
+            </p>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1059,70 +1225,115 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
                 <p className="text-xs text-gray-400 mt-1">Touche un article à gauche pour l'ajouter.</p>
               </div>
             ) : (
-              <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
                 {cart.map((item) => (
                   <div
                     key={item.produit_id}
                     className="p-3.5 rounded-2xl bg-gray-50 border border-gray-200 space-y-2"
                   >
-                    <div className="flex items-center justify-between">
-                      <h5 className="font-black text-base text-gray-900 line-clamp-1">
-                        {item.produit_nom}
-                      </h5>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <h5 className="font-black text-base text-gray-900 line-clamp-1">
+                          {item.produit_nom}
+                        </h5>
+                        {item.isWholesale && (
+                          <span className="inline-block text-[10px] font-black text-[#6C5CE7] bg-purple-100 px-2 py-0.5 rounded-full mt-0.5">
+                            Prix de gros appliqué
+                          </span>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => handleRemoveItem(item.produit_id)}
-                        className="p-1 text-red-500 hover:bg-red-50 rounded-lg transition"
+                        className="p-1 text-red-500 hover:bg-red-50 rounded-lg transition shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
 
-                    {/* Quantité (-/+) et Négociation prix unitaire */}
+                    {/* Quantité décimale (-/saisie/+) et Prix unitaire (fixe ou négociable selon autorisation) */}
                     <div className="grid grid-cols-2 gap-2 items-center">
                       {/* Contrôle quantité */}
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => handleUpdateQty(item.produit_id, -1)}
-                          className="w-8 h-8 rounded-xl bg-gray-200 hover:bg-gray-300 flex items-center justify-center font-black"
+                          className="w-7 h-8 rounded-xl bg-gray-200 hover:bg-gray-300 flex items-center justify-center font-black shrink-0"
                         >
-                          <Minus className="w-4 h-4 stroke-[3]" />
+                          <Minus className="w-3.5 h-3.5 stroke-[3]" />
                         </button>
-                        <span className="w-7 text-center font-black text-lg">
-                          {item.qte}
-                        </span>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={item.qtyInput !== undefined ? item.qtyInput : formatQtyFr(item.qte)}
+                          onChange={(e) => handleManualQtyChange(item.produit_id, e.target.value)}
+                          onBlur={() => {
+                            const parsed = parseDecimalInput(item.qtyInput ?? '');
+                            if (isNaN(parsed) || parsed <= 0) {
+                              handleSetQuickQty(item.produit_id, item.stockMax >= 1 ? 1 : item.stockMax);
+                            }
+                          }}
+                          className="w-12 text-center py-1 px-1 rounded-xl border border-gray-300 font-black text-sm bg-white text-gray-900 focus:outline-none focus:border-[#6C5CE7]"
+                          title="Quantité (ex : 0,5)"
+                        />
                         <button
                           type="button"
                           onClick={() => handleUpdateQty(item.produit_id, 1)}
-                          className="w-8 h-8 rounded-xl bg-gray-200 hover:bg-gray-300 flex items-center justify-center font-black"
+                          className="w-7 h-8 rounded-xl bg-gray-200 hover:bg-gray-300 flex items-center justify-center font-black shrink-0"
                         >
-                          <Plus className="w-4 h-4 stroke-[3]" />
+                          <Plus className="w-3.5 h-3.5 stroke-[3]" />
                         </button>
                       </div>
 
-                      {/* NÉGOCIATION PRIX UNITAIRE : input number éditable */}
+                      {/* PRIX UNITAIRE : éditable uniquement si Patron ou employé autorisé */}
                       <div>
-                        <div className="relative">
-                          <input
-                            type="number"
-                            min={0}
-                            value={item.prix_unitaire_negocie}
-                            onChange={(e) => handleUpdatePrice(item.produit_id, e.target.value)}
-                            className="w-full text-right pr-6 py-1 px-2 rounded-xl border border-gray-300 font-black text-sm bg-white text-gray-900 focus:outline-none focus:border-[#6C5CE7]"
-                            title="Prix unitaire négocié"
-                          />
-                          <span className="absolute right-2 top-1.5 text-xs font-bold text-gray-400">
-                            F
-                          </span>
-                        </div>
+                        {canNegotiate ? (
+                          <div className="relative">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={item.prix_unitaire_negocie}
+                              onChange={(e) => handleUpdatePrice(item.produit_id, e.target.value)}
+                              className="w-full text-right pr-6 py-1 px-2 rounded-xl border border-gray-300 font-black text-sm bg-white text-gray-900 focus:outline-none focus:border-[#6C5CE7]"
+                              title="Prix unitaire négocié"
+                            />
+                            <span className="absolute right-2 top-1.5 text-xs font-bold text-gray-400">
+                              F
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="w-full text-right py-1 px-2 rounded-xl border border-gray-200 font-black text-sm bg-gray-100 text-gray-700">
+                            {formatMontantExactFr(item.prix_unitaire_negocie)} F
+                          </div>
+                        )}
                       </div>
                     </div>
 
+                    {/* Boutons rapides quantités décimales */}
+                    <div className="flex items-center gap-1.5">
+                      {QUICK_QTYS.map((q) => {
+                        const isActive = Math.abs(item.qte - q) < 1e-6;
+                        return (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => handleSetQuickQty(item.produit_id, q)}
+                            className={`flex-1 py-1 rounded-lg text-xs font-black border transition ${
+                              isActive
+                                ? 'bg-[#6C5CE7] text-white border-[#6C5CE7]'
+                                : 'bg-white text-gray-700 border-gray-300 hover:border-[#6C5CE7]'
+                            }`}
+                          >
+                            {formatQtyFr(q)}
+                          </button>
+                        );
+                      })}
+                    </div>
+
                     <div className="flex justify-between text-xs font-bold text-gray-500 pt-1 border-t border-gray-200/60">
-                      <span>Sous-total ligne :</span>
+                      <span>Sous-total ({formatQtyFr(item.qte)} x {formatMontantExactFr(item.prix_unitaire_negocie)} F) :</span>
                       <span className="font-black text-[#00B894] text-sm">
-                        {item.sous_total.toLocaleString('fr-FR')} F
+                        {formatMontantExactFr(item.sous_total)} F
                       </span>
                     </div>
                   </div>
@@ -1165,7 +1376,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
             <div className="p-4 rounded-2xl bg-gray-100 flex items-center justify-between">
               <span className="text-base font-black text-gray-700">TOTAL PANIER :</span>
               <span className="text-2xl sm:text-3xl font-black text-gray-900">
-                {totalGeneral.toLocaleString('fr-FR')} F CFA
+                {formatMontantExactFr(totalGeneral)} F CFA
               </span>
             </div>
 

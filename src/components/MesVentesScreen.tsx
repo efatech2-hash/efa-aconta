@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Receipt, ArrowLeft, ShoppingBag } from 'lucide-react';
 import type { Vente, CurrentUser } from '../lib/types';
-import { getAccord } from '../lib/accord';
+import {
+  getAccord,
+  getEmployeRoleLabel,
+  round2,
+  formatQtyFr,
+  formatMontantExactFr,
+} from '../lib/accord';
 import { BoutonRetour } from './BoutonRetour';
 import { supabase } from '../lib/supabase';
 import { getActiveBoutiqueId } from '../lib/deviceAuth';
@@ -57,8 +63,8 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
             patron_id: v.patron_id,
             produit_id: v.produit_id || '',
             produit_nom: v.produit_nom || '',
-            qte: Number(v.qte) || 1,
-            montant_total: Number(v.montant_total) || 0,
+            qte: Number(v.qte) > 0 ? round2(Number(v.qte)) : 0,
+            montant_total: round2(Number(v.montant_total) || 0),
             client_nom: v.client_nom || '',
             est_credit: Boolean(v.est_credit),
             reste_a_payer: Number(v.reste_a_payer) || 0,
@@ -108,8 +114,9 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
       !(v as any).is_deleted
   );
 
-  const totalMonChiffre = mySalesToday.reduce((sum, v) => sum + v.montant_total, 0);
-  const totalArticlesVendus = mySalesToday.reduce((sum, v) => sum + (v.qte || 1), 0);
+  const totalMonChiffre = round2(mySalesToday.reduce((sum, v) => sum + (Number(v.montant_total) || 0), 0));
+  const totalArticlesVendus = round2(mySalesToday.reduce((sum, v) => sum + (Number(v.qte) || 0), 0));
+  const roleLabel = getEmployeRoleLabel(currentUser.role, currentUser.genre);
 
   return (
     <div className="space-y-6 pb-28 select-none relative pt-2">
@@ -137,13 +144,13 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
         <div className="flex items-center justify-between">
           <div>
             <span className="text-xs font-black uppercase text-blue-100 tracking-wider">
-              {accord.titreVendeur} : {currentUser.nom}
+              {roleLabel} : {currentUser.nom}
             </span>
             <h3 className="text-3xl font-black mt-1">
-              {totalMonChiffre.toLocaleString('fr-FR')} F CFA
+              {formatMontantExactFr(totalMonChiffre)} F CFA
             </h3>
             <p className="text-sm font-bold text-blue-100 mt-0.5">
-              {totalArticlesVendus} article(s) {accord.venduAccord}(s) par toi aujourd'hui
+              {formatQtyFr(totalArticlesVendus)} article(s) {accord.venduAccord}(s) par toi aujourd'hui
             </p>
           </div>
           <div className="w-14 h-14 rounded-2xl bg-white/20 flex items-center justify-center">
@@ -172,7 +179,7 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
               >
                 <div>
                   <h4 className="font-black text-lg text-gray-900">
-                    {v.qte}x {v.produit_nom}
+                    {formatQtyFr(v.qte)}x {v.produit_nom}
                   </h4>
                   <p className="text-xs font-bold text-gray-500">
                     Client : {v.client_nom || 'Client comptant'} •{' '}
@@ -184,7 +191,7 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
                 </div>
                 <div className="text-right">
                   <span className="block font-black text-xl text-gray-900">
-                    {v.montant_total.toLocaleString('fr-FR')} F
+                    {formatMontantExactFr(v.montant_total)} F
                   </span>
                   <span
                     className={`inline-block text-[11px] font-black px-2.5 py-0.5 rounded-full ${

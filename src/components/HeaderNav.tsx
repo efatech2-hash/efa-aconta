@@ -14,7 +14,7 @@ import {
   Store,
 } from 'lucide-react';
 import type { Patron, CurrentUser } from '../lib/types';
-import { getAccord } from '../lib/accord';
+import { getAccord, getEmployeRoleLabel } from '../lib/accord';
 import { useVoice } from '../lib/VoiceContext';
 import { isProActive } from '../lib/mesBoutiques';
 import { usePWAInstall } from '../lib/usePWAInstall';
@@ -121,7 +121,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   const patronGenre = patron.genre || currentUser.genre || 'femme';
   const welcomePrefix = currentUser.role === 'patron'
     ? (patronGenre === 'homme' ? 'Bienvenue Patron' : 'Bienvenue Patronne')
-    : (currentUser.genre === 'homme' ? 'Bienvenue Vendeur' : 'Bienvenue Vendeuse');
+    : `Bienvenue ${getEmployeRoleLabel(currentUser.role, currentUser.genre)}`;
 
   // Photo de profil de l'utilisateur connecté (Patron ou Vendeur) — aucune photo boutique
   const dashboardProfilePhoto =

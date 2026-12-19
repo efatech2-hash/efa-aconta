@@ -77,6 +77,7 @@ async function runSecurityTests() {
   const scriptNameResult = ProductSchema.safeParse({
     patron_id: 'patron_123',
     nom: '<script>alert("hack")</script>Tissu Soie',
+    categorie: 'Tissu',
     prix_vente: 5000,
   });
   assert(scriptNameResult.success, 'Le schéma a parsé et nettoyé les balises scripts');

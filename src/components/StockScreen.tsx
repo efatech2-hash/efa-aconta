@@ -17,12 +17,14 @@ import {
   Layers,
   BellRing,
   Lock,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { Patron, Produit } from '../lib/types';
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
 import { speakFrench } from '../lib/speech';
 import { logAction } from '../lib/historique';
+import { formatQtyFr, formatMontantExactFr, parseDecimalInput, round2 } from '../lib/accord';
 import { canAddArticle, getArticleLimitInfo, checkCanAddProduct, getLimites, getTotalProductsCountByPatron } from '../lib/checkLimits';
 import {
   isProActive,
@@ -85,11 +87,11 @@ const StockProductCard = React.memo<StockProductCardProps>(({ p, isBas, onEdit, 
           ) : isBas ? (
             <span className="px-2.5 py-1 rounded-full bg-amber-500 text-white font-black text-xs shadow flex items-center gap-1">
               <AlertTriangle className="w-3 h-3" />
-              STOCK BAS ({p.stock_qte})
+              STOCK BAS ({formatQtyFr(p.stock_qte)})
             </span>
           ) : (
             <span className="px-2.5 py-1 rounded-full bg-emerald-600 text-white font-black text-xs shadow">
-              {p.stock_qte} en stock
+              {formatQtyFr(p.stock_qte)} en stock
             </span>
           )}
         </div>
@@ -156,8 +158,8 @@ const StockProductCard = React.memo<StockProductCardProps>(({ p, isBas, onEdit, 
             >
               −
             </button>
-            <span className={`w-5 text-center font-black text-sm ${isBas ? 'text-red-600' : 'text-gray-900'}`}>
-              {p.stock_qte}
+            <span className={`min-w-[1.5rem] px-0.5 text-center font-black text-sm ${isBas ? 'text-red-600' : 'text-gray-900'}`}>
+              {formatQtyFr(p.stock_qte)}
             </span>
             <button
               type="button"
@@ -198,6 +200,8 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const [editPrixVente, setEditPrixVente] = useState('');
   const [editStockQte, setEditStockQte] = useState('');
   const [editSeuilAlerte, setEditSeuilAlerte] = useState<number>(5);
+  const [editSeuilGros, setEditSeuilGros] = useState<string>('');
+  const [editPrixGros, setEditPrixGros] = useState<string>('');
   const [editPhotoUrl, setEditPhotoUrl] = useState('');
 
   // Modal Confirmation Suppression
@@ -206,11 +210,14 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   // Modal Ajout Nouveau Produit
   const [isAddingNew, setIsAddingNew] = useState(false);
   const [newNom, setNewNom] = useState('');
-  const [newCategorie, setNewCategorie] = useState('Vêtements');
+  const [newCategorie, setNewCategorie] = useState('');
   const [newPrixAchat, setNewPrixAchat] = useState('');
   const [newPrixVente, setNewPrixVente] = useState('');
   const [newStockQte, setNewStockQte] = useState('10');
   const [newSeuilAlerte, setNewSeuilAlerte] = useState(5);
+  const [newSeuilGros, setNewSeuilGros] = useState<string>('');
+  const [newPrixGros, setNewPrixGros] = useState<string>('');
+  const [advancedModalMode, setAdvancedModalMode] = useState<'new' | 'edit' | null>(null);
   const [newPhotoUrl, setNewPhotoUrl] = useState(
     'https://images.unsplash.com/photo-1578587018452-892bacefd3f2?auto=format&fit=crop&w=600&q=80'
   );
@@ -273,9 +280,11 @@ export const StockScreen: React.FC<StockScreenProps> = ({
               nom: p.nom,
               prix_achat: Number(p.prix_achat) || 0,
               prix_vente: Number(p.prix_vente) || 0,
-              stock_qte: Number(p.stock_qte) || 0,
+              stock_qte: round2(Number(p.stock_qte) || 0),
               seuil_alerte: Number(p.seuil_alerte) ?? 5,
-              categorie: p.categorie || 'Général',
+              seuil_gros: p.seuil_gros !== null && p.seuil_gros !== undefined && Number(p.seuil_gros) > 0 ? round2(Number(p.seuil_gros)) : null,
+              prix_gros: p.prix_gros !== null && p.prix_gros !== undefined && Number(p.prix_gros) > 0 ? round2(Number(p.prix_gros)) : null,
+              categorie: p.categorie || '',
               photo_url: p.photo_url || '',
               status: p.status || 'active',
               is_deleted: Boolean(p.is_deleted),
@@ -353,11 +362,13 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const handleOpenEdit = useCallback((p: Produit) => {
     setEditingProduct(p);
     setEditNom(p.nom);
-    setEditCategorie(p.categorie || 'Général');
+    setEditCategorie(p.categorie || '');
     setEditPrixAchat(p.prix_achat.toString());
     setEditPrixVente(p.prix_vente.toString());
-    setEditStockQte(p.stock_qte.toString());
+    setEditStockQte(formatQtyFr(p.stock_qte));
     setEditSeuilAlerte(p.seuil_alerte ?? 5);
+    setEditSeuilGros(p.seuil_gros && Number(p.seuil_gros) > 0 ? formatQtyFr(p.seuil_gros) : '');
+    setEditPrixGros(p.prix_gros && Number(p.prix_gros) > 0 ? String(p.prix_gros) : '');
     setEditPhotoUrl(p.photo_url || '');
 
     // Restauration d'un brouillon d'édition si l'OS avait déchargé la vue
@@ -461,7 +472,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
 
   // Réajustement direct de la quantité depuis la carte (+/-)
   const handleQuickAdjustQte = useCallback(async (p: Produit, delta: number) => {
-    const newQte = Math.max(0, p.stock_qte + delta);
+    const newQte = round2(Math.max(0, (Number(p.stock_qte) || 0) + delta));
     try {
       stockFetchCache.delete(patron.id);
       await db.produits.update(p.id, { stock_qte: newQte });
@@ -471,14 +482,14 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       logAction({
         patron_id: patron.id,
         action_type: 'modif_stock',
-        description: `Ajustement rapide stock ${p.nom} (${delta > 0 ? '+' : ''}${delta}, nouvelle qté: ${newQte})`,
+        description: `Ajustement rapide stock ${p.nom} (${delta > 0 ? '+' : ''}${formatQtyFr(delta)}, nouvelle qté: ${formatQtyFr(newQte)})`,
       }).catch(console.error);
 
       onRefresh();
       if (delta > 0) {
-        speakFrench(`+1 pour ${p.nom}. Reste ${newQte}.`);
+        speakFrench(`+1 pour ${p.nom}. Reste ${formatQtyFr(newQte)}.`);
       } else {
-        speakFrench(`-1 pour ${p.nom}. Reste ${newQte}.`);
+        speakFrench(`-1 pour ${p.nom}. Reste ${formatQtyFr(newQte)}.`);
       }
     } catch (err) {
       console.error('Erreur ajustement stock:', err);
@@ -490,15 +501,28 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     e.preventDefault();
     if (!editingProduct) return;
 
-    const numVente = parseInt(editPrixVente, 10);
-    const numAchat = parseInt(editPrixAchat, 10) || 0;
-    const numQte = parseInt(editStockQte, 10);
+    if (!editCategorie.trim()) {
+      alert('La catégorie est obligatoire (Ex : Boisson, Vêtement, Cosmétique...).');
+      return;
+    }
 
-    if (isNaN(numVente) || numVente <= 0) {
+    const parsedVente = parseDecimalInput(editPrixVente);
+    const parsedAchat = parseDecimalInput(editPrixAchat);
+    const parsedQte = parseDecimalInput(editStockQte);
+    const parsedSeuilGros = editSeuilGros.trim() ? parseDecimalInput(editSeuilGros) : NaN;
+    const parsedPrixGros = editPrixGros.trim() ? parseDecimalInput(editPrixGros) : NaN;
+
+    const numVente = round2(parsedVente);
+    const numAchat = isNaN(parsedAchat) ? 0 : round2(Math.max(0, parsedAchat));
+    const numQte = round2(parsedQte);
+    const seuilGrosVal = !isNaN(parsedSeuilGros) && parsedSeuilGros > 0 ? round2(parsedSeuilGros) : null;
+    const prixGrosVal = !isNaN(parsedPrixGros) && parsedPrixGros > 0 ? round2(parsedPrixGros) : null;
+
+    if (isNaN(parsedVente) || numVente <= 0) {
       alert('Prix de vente invalide');
       return;
     }
-    if (isNaN(numQte) || numQte < 0) {
+    if (isNaN(parsedQte) || numQte < 0) {
       alert('Quantité invalide');
       return;
     }
@@ -507,11 +531,13 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     try {
       const updatedFields: Partial<Produit> = {
         nom: editNom.trim(),
-        categorie: editCategorie.trim() || 'Général',
+        categorie: editCategorie.trim(),
         prix_vente: numVente,
         prix_achat: numAchat,
         stock_qte: numQte,
         seuil_alerte: editSeuilAlerte,
+        seuil_gros: seuilGrosVal && prixGrosVal ? seuilGrosVal : null,
+        prix_gros: seuilGrosVal && prixGrosVal ? prixGrosVal : null,
         photo_url: editPhotoUrl,
       };
 
@@ -522,7 +548,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       logAction({
         patron_id: patron.id,
         action_type: 'modif_stock',
-        description: `Modification article ${editNom.trim()} (Prix: ${numVente}F, Stock: ${numQte})`,
+        description: `Modification article ${editNom.trim()} (Prix: ${formatMontantExactFr(numVente)}F, Stock: ${formatQtyFr(numQte)})`,
         montant: numVente,
       }).catch(console.error);
 
@@ -571,6 +597,10 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const handleSaveNewProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newNom.trim()) return;
+    if (!newCategorie.trim()) {
+      alert('La catégorie est obligatoire (Ex : Boisson, Vêtement, Cosmétique...).');
+      return;
+    }
 
     // 1. Quota check STRICT TOTAL PAR PATRON avec checkCanAddProduct() (getLimites)
     const quotaCheck = await checkCanAddProduct(patron);
@@ -582,11 +612,19 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       return;
     }
 
-    const numVente = parseInt(newPrixVente, 10);
-    const numAchat = parseInt(newPrixAchat, 10) || 0;
-    const numQte = parseInt(newStockQte, 10) || 0;
+    const parsedVente = parseDecimalInput(newPrixVente);
+    const parsedAchat = parseDecimalInput(newPrixAchat);
+    const parsedQte = parseDecimalInput(newStockQte);
+    const parsedSeuilGros = newSeuilGros.trim() ? parseDecimalInput(newSeuilGros) : NaN;
+    const parsedPrixGros = newPrixGros.trim() ? parseDecimalInput(newPrixGros) : NaN;
 
-    if (isNaN(numVente) || numVente <= 0) {
+    const numVente = round2(parsedVente);
+    const numAchat = isNaN(parsedAchat) ? 0 : round2(Math.max(0, parsedAchat));
+    const numQte = isNaN(parsedQte) ? 0 : round2(Math.max(0, parsedQte));
+    const seuilGrosVal = !isNaN(parsedSeuilGros) && parsedSeuilGros > 0 ? round2(parsedSeuilGros) : null;
+    const prixGrosVal = !isNaN(parsedPrixGros) && parsedPrixGros > 0 ? round2(parsedPrixGros) : null;
+
+    if (isNaN(parsedVente) || numVente <= 0) {
       alert('Prix de vente requis');
       return;
     }
@@ -611,11 +649,13 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         boutique_id: patron.id,
         patron_id: mainStoreId || patron.id,
         nom: newNom.trim(),
-        categorie: newCategorie.trim() || 'Général',
+        categorie: newCategorie.trim(),
         prix_vente: numVente,
         prix_achat: numAchat,
         stock_qte: numQte,
         seuil_alerte: newSeuilAlerte,
+        seuil_gros: seuilGrosVal && prixGrosVal ? seuilGrosVal : null,
+        prix_gros: seuilGrosVal && prixGrosVal ? prixGrosVal : null,
         photo_url: finalPhoto,
         created_at: new Date().toISOString(),
       };
@@ -633,6 +673,8 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             prix_achat: newProd.prix_achat,
             stock_qte: newProd.stock_qte,
             seuil_alerte: newProd.seuil_alerte,
+            seuil_gros: newProd.seuil_gros,
+            prix_gros: newProd.prix_gros,
             photo_url: finalPhoto,
             created_at: newProd.created_at,
           },
@@ -667,9 +709,12 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       clearFormState('quick_add_product');
       setIsAddingNew(false);
       setNewNom('');
+      setNewCategorie('');
       setNewPrixAchat('');
       setNewPrixVente('');
       setNewStockQte('10');
+      setNewSeuilGros('');
+      setNewPrixGros('');
       setNewPhotoUrl('');
       stockFetchCache.delete(patron.id);
       onRefresh();
@@ -943,11 +988,12 @@ export const StockScreen: React.FC<StockScreenProps> = ({
               <div>
                 <label className="block text-sm font-black text-gray-800 mb-1 flex items-center gap-1.5">
                   <Tag className="w-4 h-4 text-gray-500" />
-                  <span>Catégorie :</span>
+                  <span>Catégorie * :</span>
                 </label>
                 <input
                   type="text"
-                  placeholder="Ex: Robes, Chaussures, Sacs, Bijoux..."
+                  required
+                  placeholder="Ex : Boisson, Vêtement, Cosmétique..."
                   value={editCategorie}
                   onChange={(e) => setEditCategorie(e.target.value)}
                   className="w-full text-base font-bold p-3 rounded-2xl border-2 border-gray-300 focus:border-[#0984E3] focus:outline-none bg-gray-50 text-gray-900"
@@ -961,11 +1007,11 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                     Quantité en stock :
                   </label>
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="decimal"
                     required
-                    min={0}
                     value={editStockQte}
-                    onChange={(e) => setEditStockQte(e.target.value)}
+                    onChange={(e) => setEditStockQte(e.target.value.replace(/[^0-9.,]/g, ''))}
                     className="w-full text-xl font-black p-3.5 rounded-2xl border-2 border-gray-300 focus:border-[#0984E3] focus:outline-none bg-gray-50 text-gray-900"
                   />
                 </div>
@@ -982,6 +1028,21 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                     onChange={(e) => setEditSeuilAlerte(parseInt(e.target.value, 10) || 1)}
                     className="w-full text-xl font-black p-3.5 rounded-2xl border-2 border-gray-300 focus:border-red-400 focus:outline-none bg-gray-50 text-gray-900"
                   />
+                  <div className="flex justify-end mt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAdvancedModalMode('edit')}
+                      className="inline-flex items-center gap-1 text-xs font-black text-[#6C5CE7] hover:underline cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span>
+                        Avancé
+                        {Number(parseDecimalInput(editSeuilGros)) > 0 && Number(parseDecimalInput(editPrixGros)) > 0
+                          ? ` (Gros dès ${editSeuilGros})`
+                          : ''}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1172,11 +1233,12 @@ export const StockScreen: React.FC<StockScreenProps> = ({
 
               <div>
                 <label className="block text-sm font-black text-gray-800 mb-1">
-                  Catégorie :
+                  Catégorie * :
                 </label>
                 <input
                   type="text"
-                  placeholder="Ex : Vêtements, Chaussures, Cosmétiques..."
+                  required
+                  placeholder="Ex : Boisson, Vêtement, Cosmétique..."
                   value={newCategorie}
                   onChange={(e) => setNewCategorie(e.target.value)}
                   className="w-full text-base font-bold p-3 rounded-2xl border-2 border-gray-300 focus:border-emerald-500 focus:outline-none bg-gray-50 text-gray-900"
@@ -1220,11 +1282,11 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                     Quantité reçue :
                   </label>
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="decimal"
                     required
-                    min={1}
                     value={newStockQte}
-                    onChange={(e) => setNewStockQte(e.target.value)}
+                    onChange={(e) => setNewStockQte(e.target.value.replace(/[^0-9.,]/g, ''))}
                     className="w-full text-xl font-black p-3.5 rounded-2xl border-2 border-gray-300 focus:border-emerald-500 focus:outline-none bg-gray-50 text-gray-900"
                   />
                 </div>
@@ -1241,6 +1303,21 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                     onChange={(e) => setNewSeuilAlerte(parseInt(e.target.value, 10) || 1)}
                     className="w-full text-xl font-black p-3.5 rounded-2xl border-2 border-gray-300 focus:border-red-400 focus:outline-none bg-gray-50 text-gray-900"
                   />
+                  <div className="flex justify-end mt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAdvancedModalMode('new')}
+                      className="inline-flex items-center gap-1 text-xs font-black text-[#6C5CE7] hover:underline cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span>
+                        Avancé
+                        {Number(parseDecimalInput(newSeuilGros)) > 0 && Number(parseDecimalInput(newPrixGros)) > 0
+                          ? ` (Gros dès ${newSeuilGros})`
+                          : ''}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1303,6 +1380,90 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MINI MODAL AVANCÉ : PRIX DE GROS OPTIONNEL */}
+      {advancedModalMode && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in">
+          <div className="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl border-2 border-[#6C5CE7] space-y-4">
+            <div className="flex items-center justify-between border-b pb-2">
+              <h4 className="text-lg font-black text-gray-900 flex items-center gap-2">
+                <SlidersHorizontal className="w-5 h-5 text-[#6C5CE7]" />
+                <span>Options avancées (Gros)</span>
+              </h4>
+              <button
+                type="button"
+                onClick={() => setAdvancedModalMode(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-xs font-bold text-gray-500">
+              Facultatif : laissez vide si ce produit n'a pas de prix de gros.
+            </p>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-black text-gray-700 mb-1">
+                  Prix de gros à partir de (quantité)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Ex : 5"
+                  value={advancedModalMode === 'edit' ? editSeuilGros : newSeuilGros}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/[^0-9.,]/g, '');
+                    if (advancedModalMode === 'edit') setEditSeuilGros(v);
+                    else setNewSeuilGros(v);
+                  }}
+                  className="w-full text-lg font-black p-3 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-black text-gray-700 mb-1">
+                  Prix de gros (par unité)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Ex : 2450"
+                  value={advancedModalMode === 'edit' ? editPrixGros : newPrixGros}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/[^0-9.,]/g, '');
+                    if (advancedModalMode === 'edit') setEditPrixGros(v);
+                    else setNewPrixGros(v);
+                  }}
+                  className="w-full text-lg font-black p-3 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
+                />
+              </div>
+            </div>
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (advancedModalMode === 'edit') {
+                    setEditSeuilGros('');
+                    setEditPrixGros('');
+                  } else {
+                    setNewSeuilGros('');
+                    setNewPrixGros('');
+                  }
+                }}
+                className="px-4 py-2.5 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs"
+              >
+                Effacer
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdvancedModalMode(null)}
+                className="flex-1 py-2.5 rounded-2xl bg-[#6C5CE7] hover:bg-purple-700 text-white font-black text-sm shadow"
+              >
+                Valider
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -1,5 +1,11 @@
 import { jsPDF } from 'jspdf';
-import type { CurrentUser, Depense, Patron, Produit, Vente } from './types';
+import type { CurrentUser, Depense, Produit, Vente } from './types';
+import { formatQtyFr, round2 } from './accord';
+import {
+  isAchatMarchandiseRecord,
+  isApportPatronRecord,
+  isNonSaleTransaction,
+} from './caisse';
 
 export type InventairePeriode = 'jour' | 'semaine' | 'mois';
 
@@ -15,10 +21,14 @@ export interface InventaireProductRow {
 
 export interface InventaireBilan {
   totalVentesDeclarees: number;
+  totalApportsPatron: number;
   totalAchatsDepenses: number;
+  totalAchatsMarchandise: number;
   beneficePerte: number;
   nbVentes: number;
+  nbApportsPatron: number;
   nbDepenses: number;
+  nbAchatsMarchandise: number;
   hasData: boolean;
 }
 
@@ -160,16 +170,7 @@ export function belongsStrictlyToBoutique(
 function isVenteActiveSaleRecord(v: Vente): boolean {
   if (!v) return false;
   if (v.status === 'supprimée' || (v as any).is_deleted === true) return false;
-  const txType = String((v as any).type || '').toLowerCase();
-  const prodId = String(v.produit_id || '').toLowerCase();
-  if (
-    txType === 'depense' ||
-    txType === 'remboursement_credit' ||
-    prodId === 'depense' ||
-    prodId === 'remboursement_credit'
-  ) {
-    return false;
-  }
+  if (isNonSaleTransaction(v)) return false;
   return true;
 }
 
@@ -218,10 +219,10 @@ export function buildInventaireReport(params: {
   let nbProduitsStockFaible = 0;
 
   const items: InventaireProductRow[] = scopedProducts.map((p) => {
-    const qte = Math.max(0, Number(p.stock_qte) || 0);
-    const prixVente = Math.max(0, Number(p.prix_vente) || 0);
-    const valeur = qte * prixVente;
-    rawTotalStockValue += valeur;
+    const qte = Math.max(0, round2(Number(p.stock_qte) || 0));
+    const prixVente = Math.max(0, round2(Number(p.prix_vente) || 0));
+    const valeur = round2(qte * prixVente);
+    rawTotalStockValue = round2(rawTotalStockValue + valeur);
 
     let statut: 'rupture' | 'faible' | 'ok' = 'ok';
     if (qte === 0) {
@@ -252,25 +253,58 @@ export function buildInventaireReport(params: {
     return dStr >= bounds.startStr && dStr <= bounds.endStr;
   });
 
-  // 3. Achats / Dépenses de CETTE boutique sur la période sélectionnée
-  const periodDepenses = depenses.filter((d) => {
+  // 2b. Apports Patron (entrées de caisse NON comptées comme des ventes)
+  const periodApports = ventes.filter((v) => {
+    if (!v || v.status === 'supprimée' || (v as any).is_deleted === true) return false;
+    if (!belongsStrictlyToBoutique(v, boutiqueId)) return false;
+    if (!isApportPatronRecord(v)) return false;
+    const dStr = formatDateInLome(v.date);
+    if (!dStr) return false;
+    return dStr >= bounds.startStr && dStr <= bounds.endStr;
+  });
+
+  // 3. Dépenses simples & Achats de Marchandise (séparés) de CETTE boutique sur la période sélectionnée
+  const periodAllDepenses = depenses.filter((d) => {
     if (!d || (d as any).is_deleted === true || (d as any).status === 'supprimée') return false;
     if (!belongsStrictlyToBoutique(d, boutiqueId)) return false;
     const dStr = formatDateInLome(d.date);
     if (!dStr) return false;
     return dStr >= bounds.startStr && dStr <= bounds.endStr;
   });
+  const periodDepenses = periodAllDepenses.filter((d) => !isAchatMarchandiseRecord(d));
+  const periodAchatsMarchandise = periodAllDepenses.filter((d) => isAchatMarchandiseRecord(d));
 
-  const totalVentesDeclarees = periodVentes.reduce(
-    (sum, v) => sum + (Number(v.montant_total) || 0),
-    0
+  const totalVentesDeclarees = round2(
+    periodVentes.reduce(
+      (sum, v) => sum + (Number(v.montant_total) || 0),
+      0
+    )
   );
-  const totalAchatsDepenses = periodDepenses.reduce(
-    (sum, d) => sum + (Number(d.montant) || 0),
-    0
+  const totalApportsPatron = round2(
+    periodApports.reduce(
+      (sum, a) => sum + (Number(a.montant_total) || 0),
+      0
+    )
   );
-  const beneficePerte = totalVentesDeclarees - totalAchatsDepenses;
-  const hasPeriodData = periodVentes.length > 0 || periodDepenses.length > 0;
+  const totalAchatsDepenses = round2(
+    periodDepenses.reduce(
+      (sum, d) => sum + (Number(d.montant) || 0),
+      0
+    )
+  );
+  const totalAchatsMarchandise = round2(
+    periodAchatsMarchandise.reduce(
+      (sum, d) => sum + (Number(d.montant) || 0),
+      0
+    )
+  );
+  // Achat de Marchandise est à part : n'impacte ni les ventes ni le bénéfice simple
+  const beneficePerte = round2(totalVentesDeclarees - totalAchatsDepenses);
+  const hasPeriodData =
+    periodVentes.length > 0 ||
+    periodApports.length > 0 ||
+    periodDepenses.length > 0 ||
+    periodAchatsMarchandise.length > 0;
 
   return {
     boutiqueId,
@@ -288,10 +322,14 @@ export function buildInventaireReport(params: {
     bilan: canViewFinances
       ? {
           totalVentesDeclarees,
+          totalApportsPatron,
           totalAchatsDepenses,
+          totalAchatsMarchandise,
           beneficePerte,
           nbVentes: periodVentes.length,
+          nbApportsPatron: periodApports.length,
           nbDepenses: periodDepenses.length,
+          nbAchatsMarchandise: periodAchatsMarchandise.length,
           hasData: hasPeriodData,
         }
       : null,
@@ -304,12 +342,21 @@ export function buildInventaireReport(params: {
  * Formate un montant F CFA avec espaces ASCII standard pour compatibilité parfaite jsPDF Helvetica.
  */
 export function formatFcfaSafe(amount: number): string {
-  const rounded = Math.round(amount);
-  const sign = rounded < 0 ? '-' : '';
-  const absStr = Math.abs(rounded)
+  const exact = round2(Number(amount) || 0);
+  const sign = exact < 0 ? '-' : '';
+  const absVal = Math.abs(exact);
+  const hasDecimals = Math.abs(absVal - Math.trunc(absVal)) > 1e-6;
+  const intPart = Math.trunc(absVal)
     .toString()
     .replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
-  return `${sign}${absStr} F CFA`;
+  if (!hasDecimals) {
+    return `${sign}${intPart} F CFA`;
+  }
+  const decPart = (absVal - Math.trunc(absVal))
+    .toFixed(2)
+    .slice(2)
+    .replace(/0+$/, '');
+  return `${sign}${intPart},${decPart} F CFA`;
 }
 
 /**
@@ -496,7 +543,7 @@ export function createInventairePdfDocument(
       doc.text(nomTrunc, margin + 2.5, y + 5);
 
       doc.setFont('helvetica', 'normal');
-      doc.text(`${item.stockTheorique}`, margin + 88, y + 5, { align: 'right' });
+      doc.text(formatQtyFr(item.stockTheorique), margin + 88, y + 5, { align: 'right' });
 
       if (item.statut === 'rupture') {
         doc.setTextColor(185, 28, 28);
@@ -555,8 +602,26 @@ export function createInventairePdfDocument(
         value: formatFcfaSafe(report.bilan.totalVentesDeclarees),
         color: [4, 120, 87] as [number, number, number],
       },
+      ...(report.bilan.totalApportsPatron > 0
+        ? [
+            {
+              label: `Apports Patron - entrees (${report.bilan.nbApportsPatron} operation(s))`,
+              value: `+${formatFcfaSafe(report.bilan.totalApportsPatron)}`,
+              color: [5, 150, 105] as [number, number, number],
+            },
+          ]
+        : []),
+      ...(report.bilan.totalAchatsMarchandise > 0
+        ? [
+            {
+              label: `Achat de Marchandise (${report.bilan.nbAchatsMarchandise} operation(s) - hors depenses/benefice)`,
+              value: formatFcfaSafe(report.bilan.totalAchatsMarchandise),
+              color: [9, 132, 227] as [number, number, number],
+            },
+          ]
+        : []),
       {
-        label: `Total Achats / Depenses (${report.bilan.nbDepenses} operation(s))`,
+        label: `Total Depenses simples (${report.bilan.nbDepenses} operation(s))`,
         value: formatFcfaSafe(report.bilan.totalAchatsDepenses),
         color: [185, 28, 28] as [number, number, number],
       },

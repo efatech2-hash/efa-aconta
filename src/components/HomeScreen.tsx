@@ -22,7 +22,7 @@ import {
   MessageCircle,
 } from 'lucide-react';
 import type { Patron, CurrentUser } from '../lib/types';
-import { getAccord } from '../lib/accord';
+import { getAccord, getEmployeRoleLabel, isCaissierRole, isGerantRole } from '../lib/accord';
 import { getRemainingTrialDays, isSubscriptionExpired, hasAccess } from '../lib/checkLimits';
 import { isProActive } from '../lib/mesBoutiques';
 
@@ -42,6 +42,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenMonAbonnementModal,
 }) => {
   const isPatron = currentUser.role === 'patron';
+  const isGerant = !isPatron && isGerantRole(currentUser.role);
+  const isCaissier = !isPatron && !isGerant && isCaissierRole(currentUser.role);
   const accord = getAccord(currentUser.genre);
   const remainingTrialDays = getRemainingTrialDays(patron);
   const isPro = isProActive(patron);
@@ -53,7 +55,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const patronGenre = patron.genre || currentUser.genre || 'femme';
   const welcomePrefix = isPatron
     ? (patronGenre === 'homme' ? 'Bienvenue Patron' : 'Bienvenue Patronne')
-    : (currentUser.genre === 'homme' ? 'Bienvenue Vendeur' : 'Bienvenue Vendeuse');
+    : `Bienvenue ${getEmployeRoleLabel(currentUser.role, currentUser.genre)}`;
 
   const referralCode =
     patron.code_parrainage ||
@@ -295,7 +297,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   <Users className="w-6 h-6" />
                 </div>
                 <h4 className="text-base sm:text-lg font-black text-gray-900">
-                  {accord.titrePatron === 'Patronne' ? 'Mes Vendeuses' : 'Mes Vendeurs'}
+                  Mes employés
                 </h4>
                 <p className="text-xs font-bold text-purple-700 mt-0.5">
                   Accès & Codes PIN
@@ -329,7 +331,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   <Users className="w-6 h-6" />
                 </div>
                 <h4 className="text-base sm:text-lg font-black text-gray-900">
-                  {accord.titrePatron === 'Patronne' ? 'Équipe Vendeuses' : 'Équipe Vendeurs'}
+                  Mes employés
                 </h4>
                 <p className="text-xs font-bold text-purple-700 mt-0.5">
                   Accès & Codes PIN de cette boutique
@@ -589,6 +591,123 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
           )}
         </div>
+      ) : isGerant ? (
+        /* CAS 1B : HOME GÉRANT(E) - VENDRE, MON ARGENT, STOCK & ARTICLES, HISTORIQUE */
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* 1. VENDRE vert */}
+            <button
+              type="button"
+              onClick={() => onNavigate('vendre')}
+              className="min-h-[96px] w-full p-6 rounded-3xl bg-[#00B894] hover:bg-[#00a382] active:scale-[0.98] text-white flex items-center justify-between shadow-xl shadow-emerald-500/25 transition border-2 border-emerald-400"
+            >
+              <div className="flex items-center gap-4 text-left">
+                <div className="w-14 h-14 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
+                  <ShoppingCart className="w-8 h-8 stroke-[2.5]" />
+                </div>
+                <div>
+                  <span className="block text-xl sm:text-2xl font-black tracking-wide">
+                    VENDRE
+                  </span>
+                  <span className="text-xs sm:text-sm font-bold text-emerald-100">
+                    Enregistrer une vente
+                  </span>
+                </div>
+              </div>
+              <span className="text-2xl font-black opacity-80">➔</span>
+            </button>
+
+            {/* 2. MON ARGENT bleu */}
+            <button
+              type="button"
+              onClick={() => onNavigate('mon-argent')}
+              className="min-h-[96px] w-full p-6 rounded-3xl bg-[#0984E3] hover:bg-[#0873c4] active:scale-[0.98] text-white flex items-center justify-between shadow-xl shadow-blue-500/25 transition border-2 border-blue-400"
+            >
+              <div className="flex items-center gap-4 text-left">
+                <div className="w-14 h-14 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
+                  <Wallet className="w-8 h-8 stroke-[2.5]" />
+                </div>
+                <div>
+                  <span className="block text-xl sm:text-2xl font-black tracking-wide">
+                    MON ARGENT
+                  </span>
+                  <span className="text-xs sm:text-sm font-bold text-blue-100">
+                    Caisse, dépenses & achats marchandise
+                  </span>
+                </div>
+              </div>
+              <span className="text-2xl font-black opacity-80">➔</span>
+            </button>
+
+            {/* 3. STOCK & ARTICLES */}
+            <button
+              type="button"
+              onClick={() => onNavigate('stock')}
+              className="min-h-[96px] w-full p-6 rounded-3xl bg-[#6C5CE7] hover:bg-[#5b4bc4] active:scale-[0.98] text-white flex items-center justify-between shadow-xl shadow-purple-500/25 transition border-2 border-purple-400"
+            >
+              <div className="flex items-center gap-4 text-left">
+                <div className="w-14 h-14 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
+                  <PlusCircle className="w-8 h-8 stroke-[2.5]" />
+                </div>
+                <div>
+                  <span className="block text-xl sm:text-2xl font-black tracking-wide">
+                    STOCK & ARTICLES
+                  </span>
+                  <span className="text-xs sm:text-sm font-bold text-purple-100">
+                    Produits, prix de gros & quantités
+                  </span>
+                </div>
+              </div>
+              <span className="text-2xl font-black opacity-80">➔</span>
+            </button>
+
+            {/* 4. HISTORIQUE */}
+            <button
+              type="button"
+              onClick={() => onNavigate('historique')}
+              className="min-h-[96px] w-full p-6 rounded-3xl bg-[#E17055] hover:bg-[#d35d42] active:scale-[0.98] text-white flex items-center justify-between shadow-xl shadow-orange-500/25 transition border-2 border-orange-300"
+            >
+              <div className="flex items-center gap-4 text-left">
+                <div className="w-14 h-14 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
+                  <History className="w-8 h-8 stroke-[2.5]" />
+                </div>
+                <div>
+                  <span className="block text-xl sm:text-2xl font-black tracking-wide">
+                    HISTORIQUE
+                  </span>
+                  <span className="text-xs sm:text-sm font-bold text-orange-100">
+                    Actions, ventes & inventaire stock
+                  </span>
+                </div>
+              </div>
+              <span className="text-2xl font-black opacity-80">➔</span>
+            </button>
+          </div>
+
+          {/* SECTIONS GRISÉES AVEC CADENAS 🔒 */}
+          <div className="pt-4 border-t-2 border-dashed border-gray-200">
+            <p className="text-xs font-black uppercase text-gray-400 tracking-wider mb-3">
+              Espaces réservés au Patron :
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-4 rounded-2xl bg-gray-100 border border-gray-300 text-gray-400 flex items-center gap-3 cursor-not-allowed">
+                <Lock className="w-6 h-6 text-gray-400 flex-shrink-0" />
+                <div>
+                  <h5 className="font-bold text-sm text-gray-500">Mes employés 🔒</h5>
+                  <p className="text-xs text-gray-400">Verrouillé</p>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-gray-100 border border-gray-300 text-gray-400 flex items-center gap-3 cursor-not-allowed">
+                <Lock className="w-6 h-6 text-gray-400 flex-shrink-0" />
+                <div>
+                  <h5 className="font-bold text-sm text-gray-500">Page Ambassadrice 🔒</h5>
+                  <p className="text-xs text-gray-400">Verrouillé</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       ) : (
         /* CAS 2 : HOME VENDEUSE / VENDEUR - SEULEMENT 2 BOUTONS + SECTIONS CADENAS */
         <div className="space-y-4">
@@ -615,27 +734,50 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <span className="text-3xl font-black opacity-80">➔</span>
             </button>
 
-            {/* 2. MES VENTES */}
-            <button
-              type="button"
-              onClick={() => onNavigate('mes-ventes')}
-              className="min-h-[96px] w-full p-6 rounded-3xl bg-[#0984E3] hover:bg-[#0873c4] active:scale-[0.98] text-white flex items-center justify-between shadow-xl shadow-blue-500/25 transition border-2 border-blue-400"
-            >
-              <div className="flex items-center gap-5 text-left">
-                <div className="w-16 h-16 rounded-2xl bg-white/20 flex items-center justify-center">
-                  <Receipt className="w-10 h-10 stroke-[2.5]" />
+            {/* 2. CAISSIER -> MON ARGENT | VENDEUR -> MES VENTES */}
+            {isCaissier ? (
+              <button
+                type="button"
+                onClick={() => onNavigate('mon-argent')}
+                className="min-h-[96px] w-full p-6 rounded-3xl bg-[#0984E3] hover:bg-[#0873c4] active:scale-[0.98] text-white flex items-center justify-between shadow-xl shadow-blue-500/25 transition border-2 border-blue-400"
+              >
+                <div className="flex items-center gap-5 text-left">
+                  <div className="w-16 h-16 rounded-2xl bg-white/20 flex items-center justify-center">
+                    <Wallet className="w-10 h-10 stroke-[2.5]" />
+                  </div>
+                  <div>
+                    <span className="block text-2xl sm:text-3xl font-black tracking-wide">
+                      MON ARGENT
+                    </span>
+                    <span className="text-sm sm:text-base font-bold text-blue-100">
+                      Caisse temps réel & remboursements
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <span className="block text-2xl sm:text-3xl font-black tracking-wide">
-                    MES VENTES
-                  </span>
-                  <span className="text-sm sm:text-base font-bold text-blue-100">
-                    Mon récapitulatif du jour
-                  </span>
+                <span className="text-3xl font-black opacity-80">➔</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onNavigate('mes-ventes')}
+                className="min-h-[96px] w-full p-6 rounded-3xl bg-[#0984E3] hover:bg-[#0873c4] active:scale-[0.98] text-white flex items-center justify-between shadow-xl shadow-blue-500/25 transition border-2 border-blue-400"
+              >
+                <div className="flex items-center gap-5 text-left">
+                  <div className="w-16 h-16 rounded-2xl bg-white/20 flex items-center justify-center">
+                    <Receipt className="w-10 h-10 stroke-[2.5]" />
+                  </div>
+                  <div>
+                    <span className="block text-2xl sm:text-3xl font-black tracking-wide">
+                      MES VENTES
+                    </span>
+                    <span className="text-sm sm:text-base font-bold text-blue-100">
+                      Mon récapitulatif du jour
+                    </span>
+                  </div>
                 </div>
-              </div>
-              <span className="text-3xl font-black opacity-80">➔</span>
-            </button>
+                <span className="text-3xl font-black opacity-80">➔</span>
+              </button>
+            )}
           </div>
 
           {/* SECTIONS GRISÉES AVEC CADENAS 🔒 */}
@@ -648,7 +790,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <Lock className="w-6 h-6 text-gray-400 flex-shrink-0" />
                 <div>
                   <h5 className="font-bold text-sm text-gray-500">
-                    Mon Argent {accord.titrePatron} 🔒
+                    {isCaissier ? 'Historique 🔒' : `Mon Argent ${accord.titrePatron} 🔒`}
                   </h5>
                   <p className="text-xs text-gray-400">Verrouillé</p>
                 </div>
@@ -657,7 +799,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <div className="p-4 rounded-2xl bg-gray-100 border border-gray-300 text-gray-400 flex items-center gap-3 cursor-not-allowed">
                 <Lock className="w-6 h-6 text-gray-400 flex-shrink-0" />
                 <div>
-                  <h5 className="font-bold text-sm text-gray-500">Ajouter Stock 🔒</h5>
+                  <h5 className="font-bold text-sm text-gray-500">Stock 🔒</h5>
                   <p className="text-xs text-gray-400">Verrouillé</p>
                 </div>
               </div>

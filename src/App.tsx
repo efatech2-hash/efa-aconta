@@ -41,6 +41,8 @@ import { PinLockScreen } from './components/PinLockScreen';
 import { logAction } from './lib/historique';
 import { isSubscriptionExpired, syncEmployeesSubscription, isBoutiquePro, checkCanAddProduct } from './lib/checkLimits';
 import { speakFrench } from './lib/speech';
+import { normalizeEmployeRole, isCaissierRole, isGerantRole, round2, formatMontantExactFr } from './lib/accord';
+import { checkCaissePourDepense } from './lib/caisse';
 import { supabase } from './lib/supabase';
 import { getIsPickingPhoto } from './lib/camera';
 import { App as CapacitorApp } from '@capacitor/app';
@@ -878,9 +880,11 @@ export default function App() {
                       nom: p.nom,
                       prix_achat: Number(p.prix_achat) || 0,
                       prix_vente: Number(p.prix_vente) || 0,
-                      stock_qte: Number(p.stock_qte) || 0,
+                      stock_qte: round2(Number(p.stock_qte) || 0),
                       seuil_alerte: Number(p.seuil_alerte) ?? 5,
-                      categorie: p.categorie || 'Général',
+                      seuil_gros: p.seuil_gros !== null && p.seuil_gros !== undefined && Number(p.seuil_gros) > 0 ? round2(Number(p.seuil_gros)) : null,
+                      prix_gros: p.prix_gros !== null && p.prix_gros !== undefined && Number(p.prix_gros) > 0 ? round2(Number(p.prix_gros)) : null,
+                      categorie: p.categorie || '',
                       photo_url: p.photo_url || '',
                       status: p.status || 'active',
                       is_deleted: Boolean(p.is_deleted),
@@ -901,7 +905,8 @@ export default function App() {
                     boutique_id: e.boutique_id || currentBoutiqueId,
                     patron_id: e.patron_id || resolvedMainPatronId,
                     nom: e.nom,
-                    role: (e.role as any) || 'vendeuse',
+                    role: normalizeEmployeRole(e.role),
+                    autoriser_negociation: Boolean(e.autoriser_negociation),
                     telephone: e.telephone || '',
                     phone_country: e.phone_country || '+228',
                     phone_number: e.phone_number || '',
@@ -956,8 +961,13 @@ export default function App() {
                 boutique_id: v.boutique_id || currentBoutiqueId,
                 produit_id: v.produit_id || '',
                 produit_nom: v.produit_nom || '',
-                qte: Number(v.qte || v.quantite) || 1,
-                montant_total: Number(v.montant_total || v.montant) || 0,
+                qte:
+                  v.qte !== undefined && v.qte !== null && !isNaN(Number(v.qte)) && Number(v.qte) > 0
+                    ? round2(Number(v.qte))
+                    : v.quantite !== undefined && v.quantite !== null && !isNaN(Number(v.quantite)) && Number(v.quantite) > 0
+                    ? round2(Number(v.quantite))
+                    : 1,
+                montant_total: round2(Number(v.montant_total ?? v.montant) || 0),
                 client_nom: v.client_nom || '',
                 est_credit: Boolean(v.est_credit),
                 reste_a_payer: Number(v.reste_a_payer) || 0,
@@ -1118,9 +1128,10 @@ export default function App() {
               setCurrentUser({
                 id: foundEmp.id,
                 nom: foundEmp.nom,
-                role: 'vendeuse',
+                role: normalizeEmployeRole(foundEmp.role),
                 genre: foundEmp.genre || 'femme',
                 photo_url: foundEmp.photo_url,
+                autoriser_negociation: Boolean(foundEmp.autoriser_negociation),
               });
             } else {
               localStorage.setItem('efa_active_user_id', currentPatron.id);
@@ -1157,15 +1168,24 @@ export default function App() {
           }
         } else {
           const refreshedEmp = empList.find((e) => e.id === activeUserSnap.id);
-          if (
-            refreshedEmp &&
-            (activeUserSnap.nom !== refreshedEmp.nom || activeUserSnap.photo_url !== refreshedEmp.photo_url)
-          ) {
-            setCurrentUser({
-              ...activeUserSnap,
-              nom: refreshedEmp.nom,
-              photo_url: refreshedEmp.photo_url,
-            });
+          if (refreshedEmp) {
+            const refreshedRole = normalizeEmployeRole(refreshedEmp.role);
+            const refreshedNegoc = Boolean(refreshedEmp.autoriser_negociation);
+            if (
+              activeUserSnap.nom !== refreshedEmp.nom ||
+              activeUserSnap.photo_url !== refreshedEmp.photo_url ||
+              activeUserSnap.role !== refreshedRole ||
+              Boolean(activeUserSnap.autoriser_negociation) !== refreshedNegoc
+            ) {
+              setCurrentUser({
+                ...activeUserSnap,
+                nom: refreshedEmp.nom,
+                photo_url: refreshedEmp.photo_url,
+                role: refreshedRole,
+                genre: refreshedEmp.genre || activeUserSnap.genre,
+                autoriser_negociation: refreshedNegoc,
+              });
+            }
           }
         }
       } else {
@@ -1377,12 +1397,27 @@ export default function App() {
   }, []);
 
   const handleNavigate = useCallback((tab: 'home' | 'vendre' | 'mon-argent' | 'stock' | 'ajouter' | 'employes' | 'ambassadrice' | 'mes-ventes' | 'historique' | 'mon-abonnement' | 'mes-boutiques') => {
-    // SÉCURITÉ FORTERESSE : Garde de rôle strict (IDOR Prevention)
-    const isPatronOnlyTab = ['mon-argent', 'stock', 'ajouter', 'employes', 'ambassadrice', 'historique', 'mon-abonnement', 'mes-boutiques'].includes(tab);
-    if (isPatronOnlyTab && currentUser && currentUser.role !== 'patron') {
-      showToast('Accès restreint au compte Patron uniquement', 'warning');
-      setActiveTab('vendre');
-      return;
+    // SÉCURITÉ FORTERESSE : Garde de rôle strict (Patron / Gérant / Caissier / Vendeur)
+    if (currentUser && currentUser.role !== 'patron') {
+      const empIsGerant = isGerantRole(currentUser.role);
+      const empIsCaissier = !empIsGerant && isCaissierRole(currentUser.role);
+      const allowedTabs = empIsGerant
+        ? ['home', 'vendre', 'mon-argent', 'historique', 'stock', 'ajouter']
+        : empIsCaissier
+          ? ['home', 'vendre', 'mon-argent']
+          : ['home', 'vendre', 'mes-ventes'];
+      if (!allowedTabs.includes(tab)) {
+        showToast(
+          empIsGerant
+            ? 'Accès réservé au Patron'
+            : empIsCaissier
+              ? 'Accès réservé : le Caissier accède uniquement à Vendre et Mon Argent'
+              : 'Accès restreint au compte Patron uniquement',
+          'warning'
+        );
+        setActiveTab(empIsGerant ? 'home' : 'vendre');
+        return;
+      }
     }
     setActiveTab(tab);
     if (tab === 'mon-argent' || tab === 'stock' || tab === 'vendre' || tab === 'home') {
@@ -1570,6 +1605,29 @@ export default function App() {
         await loadDatabase(); triggerPostActionPrompt();
       } else if (action.type === 'depense') {
         const depData = action.data;
+        const depAmount = round2(Number(depData.montant) || 0);
+        // Vérification stricte caisse suffisante (jamais de solde négatif) AVANT d'enregistrer la dépense vocale
+        let availableVoiceSolde = Math.max(0, round2(Number(patron.solde) || 0));
+        if (isOnlineNow) {
+          try {
+            const { data: btqData } = await supabase.from('boutiques').select('solde').eq('id', activeBoutiqueId).maybeSingle();
+            if (btqData && btqData.solde !== null && btqData.solde !== undefined && !isNaN(Number(btqData.solde))) {
+              availableVoiceSolde = Math.max(0, round2(Number(btqData.solde)));
+            } else {
+              const { data: pData } = await supabase.from('patrons').select('solde').eq('id', activeBoutiqueId).maybeSingle();
+              if (pData && pData.solde !== null && pData.solde !== undefined && !isNaN(Number(pData.solde))) {
+                availableVoiceSolde = Math.max(0, round2(Number(pData.solde)));
+              }
+            }
+          } catch {}
+        }
+        const voiceCaisseCheck = checkCaissePourDepense(availableVoiceSolde, depAmount);
+        if (!voiceCaisseCheck.allowed) {
+          const msg = voiceCaisseCheck.message || 'Caisse insuffisante.';
+          showToastBottom(msg);
+          speakFrench(`Caisse insuffisante. Il manque ${formatMontantExactFr(voiceCaisseCheck.manque)} francs.`);
+          return;
+        }
         // RÈGLE : ID unique neuf avec crypto.randomUUID()
         const depId = generatePrefixedId('dep');
         const nowIso = new Date().toISOString();
@@ -1578,12 +1636,12 @@ export default function App() {
           patron_id: mainPatronId,
           boutique_id: activeBoutiqueId,
           type: depData.type,
-          montant: depData.montant,
+          montant: depAmount,
           description: depData.description,
           cree_par: currentUser.nom,
           date: nowIso,
         });
-        const depRecord: Depense = { id: depId, patron_id: mainPatronId, boutique_id: activeBoutiqueId, type: depData.type, montant: depData.montant, description: depData.description, cree_par: currentUser.nom, date: nowIso, synced: isOnlineNow };
+        const depRecord: Depense = { id: depId, patron_id: mainPatronId, boutique_id: activeBoutiqueId, type: depData.type, montant: depAmount, description: depData.description, cree_par: currentUser.nom, date: nowIso, synced: isOnlineNow };
         const rowTxDep = {
           id: depId,
           ticket_id: depId,
@@ -1593,8 +1651,8 @@ export default function App() {
           produit_nom: `Dépense: ${depData.type}`,
           qte: 1,
           quantite: 1,
-          montant: depData.montant,
-          montant_total: depData.montant,
+          montant: depAmount,
+          montant_total: depAmount,
           type: 'depense',
           status: 'active',
           is_deleted: false,
@@ -1603,6 +1661,7 @@ export default function App() {
         };
         let depSaved = false;
         let txSaved = false;
+        const newVoiceSolde = voiceCaisseCheck.nouveauSolde;
         if (isOnlineNow) {
           try {
             const resDep: any = await supabase.from('depenses').upsert([depPayload], { onConflict: 'id' });
@@ -1618,29 +1677,23 @@ export default function App() {
                 txSaved = true;
               }
             } catch {}
-            // CAISSE INDÉPENDANTE : Déduire STRICTEMENT sur activeBoutiqueId
-            const depAmount = Number(depData.montant) || 0;
-            if (depAmount > 0) {
-              const { data: btqData } = await supabase.from('boutiques').select('solde').eq('id', activeBoutiqueId).maybeSingle();
-              let curS = btqData?.solde !== null && btqData?.solde !== undefined && !isNaN(Number(btqData.solde))
-                ? Number(btqData.solde)
-                : NaN;
-              if (isNaN(curS)) {
-                const { data: pData } = await supabase.from('patrons').select('solde').eq('id', activeBoutiqueId).maybeSingle();
-                curS = pData?.solde !== null && pData?.solde !== undefined && !isNaN(Number(pData.solde)) ? Number(pData.solde) : 0;
-              }
-              const newVoiceSolde = Math.max(0, curS - depAmount);
-              await supabase.from('boutiques').update({ solde: newVoiceSolde }).eq('id', activeBoutiqueId);
-              await supabase.from('patrons').update({ solde: newVoiceSolde }).eq('id', activeBoutiqueId);
-              patron.solde = newVoiceSolde;
-              try {
-                await db.patrons.update(activeBoutiqueId, { solde: newVoiceSolde });
-                if (patron.id !== activeBoutiqueId) await db.patrons.update(patron.id, { solde: newVoiceSolde });
-              } catch {}
-            }
+            // CAISSE INDÉPENDANTE : Déduire STRICTEMENT sur activeBoutiqueId (jamais < 0)
+            await supabase.from('boutiques').update({ solde: newVoiceSolde }).eq('id', activeBoutiqueId);
+            await supabase.from('patrons').update({ solde: newVoiceSolde }).eq('id', activeBoutiqueId);
+            patron.solde = newVoiceSolde;
+            try {
+              await db.patrons.update(activeBoutiqueId, { solde: newVoiceSolde });
+              if (patron.id !== activeBoutiqueId) await db.patrons.update(patron.id, { solde: newVoiceSolde });
+            } catch {}
           } catch {
             // ignore
           }
+        } else {
+          patron.solde = newVoiceSolde;
+          try {
+            await db.patrons.update(activeBoutiqueId, { solde: newVoiceSolde });
+            if (patron.id !== activeBoutiqueId) await db.patrons.update(patron.id, { solde: newVoiceSolde });
+          } catch {}
         }
         if (!depSaved) {
           depRecord.synced = false;
@@ -1650,7 +1703,7 @@ export default function App() {
           await queueSyncItem('transactions', 'insert', depId, rowTxDep);
         }
         await db.depenses.put(depRecord);
-        await logAction({ patron_id: mainPatronId, boutique_id: activeBoutiqueId, user_id: currentUser.id, employe_id: currentUser.role === 'patron' ? null : currentUser.id, employe_nom: currentUser.role === 'patron' ? undefined : (currentUser.prenom || currentUser.nom), action_type: 'depense', description: `Dépense vocale ${depData.type}: ${depData.montant}F (${depData.description || 'Sans détail'}) par ${currentUser.nom}`, montant: depData.montant }).catch(console.error);
+        await logAction({ patron_id: mainPatronId, boutique_id: activeBoutiqueId, user_id: currentUser.id, employe_id: currentUser.role === 'patron' ? null : currentUser.id, employe_nom: currentUser.role === 'patron' ? undefined : (currentUser.prenom || currentUser.nom), action_type: 'depense', description: `Dépense vocale ${depData.type}: ${depAmount}F (${depData.description || 'Sans détail'}) par ${currentUser.nom}`, montant: depAmount }).catch(console.error);
         await loadDatabase(); triggerPostActionPrompt();
       } else if (action.type === 'produit') {
         const quotaCheck = await checkCanAddProduct(patron);
@@ -1837,12 +1890,37 @@ export default function App() {
               onOpenMonAbonnementModal={() => setIsMonAbonnementModalOpen(true)}
             />
           )}
-          {activeTab === 'vendre' && currentUser && <VendreScreen patron={patron} currentUser={currentUser} products={products} onBack={() => setActiveTab('home')} onGoToStock={() => setActiveTab('stock')} onOpenSubscriptionModal={handleOpenSubscriptionModal} onSilentRefresh={() => loadDatabase({ force: true })} onSaleCompleted={() => { loadDatabase({ force: true }); triggerPostActionPrompt(); }} />}
-          {activeTab === 'mon-argent' && currentUser && currentUser.role === 'patron' && <MonArgentScreen patron={patron} currentUser={currentUser} ventes={ventes} depenses={depenses} credits={credits} products={products} onBack={() => setActiveTab('home')} onDataRefresh={() => loadDatabase({ force: true })} />}
-          {(activeTab === 'stock' || activeTab === 'ajouter') && currentUser && currentUser.role === 'patron' && <StockScreen patron={patron} products={products} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
+          {activeTab === 'vendre' && currentUser && (
+            <VendreScreen
+              patron={patron}
+              currentUser={currentUser}
+              products={products}
+              onBack={() => setActiveTab('home')}
+              onGoToStock={currentUser.role === 'patron' || isGerantRole(currentUser.role) ? () => setActiveTab('stock') : undefined}
+              onOpenSubscriptionModal={handleOpenSubscriptionModal}
+              onSilentRefresh={() => loadDatabase({ force: true })}
+              onSaleCompleted={() => {
+                loadDatabase({ force: true });
+                triggerPostActionPrompt();
+              }}
+            />
+          )}
+          {activeTab === 'mon-argent' && currentUser && (currentUser.role === 'patron' || isGerantRole(currentUser.role) || isCaissierRole(currentUser.role)) && (
+            <MonArgentScreen
+              patron={patron}
+              currentUser={currentUser}
+              ventes={ventes}
+              depenses={depenses}
+              credits={credits}
+              products={products}
+              onBack={() => setActiveTab('home')}
+              onDataRefresh={() => loadDatabase({ force: true })}
+            />
+          )}
+          {(activeTab === 'stock' || activeTab === 'ajouter') && currentUser && (currentUser.role === 'patron' || isGerantRole(currentUser.role)) && <StockScreen patron={patron} products={products} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
           {activeTab === 'employes' && currentUser && currentUser.role === 'patron' && <EmployesScreen patron={patron} employes={employes} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
           {activeTab === 'ambassadrice' && currentUser && currentUser.role === 'patron' && <AmbassadriceScreen patron={patron} parrainages={parrainages} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onPreviewInvite={(slug) => setPreviewInviteSlug(slug)} />}
-          {activeTab === 'historique' && currentUser && currentUser.role === 'patron' && (
+          {activeTab === 'historique' && currentUser && (currentUser.role === 'patron' || isGerantRole(currentUser.role)) && (
             <HistoriqueScreen
               patron={patron}
               employes={employes}
@@ -1855,7 +1933,7 @@ export default function App() {
             />
           )}
           {activeTab === 'mon-abonnement' && currentUser && currentUser.role === 'patron' && patron && <MonAbonnementScreen patron={patron} onBack={() => handleNavigate('home')} onOpenSubscriptionModal={handleOpenSubscriptionModal} onRefreshPatron={() => loadDatabase({ force: true })} />}
-          {activeTab === 'mes-ventes' && currentUser && <MesVentesScreen currentUser={currentUser} ventes={ventes} boutiqueId={getActiveBoutiqueId(patron)} onBack={() => setActiveTab('home')} />}
+          {activeTab === 'mes-ventes' && currentUser && !isCaissierRole(currentUser.role) && !isGerantRole(currentUser.role) && <MesVentesScreen currentUser={currentUser} ventes={ventes} boutiqueId={getActiveBoutiqueId(patron)} onBack={() => setActiveTab('home')} />}
           {activeTab === 'mes-boutiques' && currentUser && currentUser.role === 'patron' && (
             <MesBoutiquesScreen
               patron={patron}

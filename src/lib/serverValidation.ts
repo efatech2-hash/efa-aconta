@@ -26,20 +26,20 @@ export const ProductSchema = z.object({
     .max(100_000_000, 'Le prix de vente dépasse la limite autorisée (100M)'),
   stock_qte: z
     .number()
-    .int('La quantité doit être un entier')
     .min(0, 'Le stock ne peut pas être négatif')
     .max(1_000_000, 'Quantité de stock déraisonnable (max 1M)')
     .default(0),
   seuil_alerte: z
     .number()
-    .int()
     .min(0)
     .max(10_000)
     .default(5),
+  seuil_gros: z.number().min(0).max(1_000_000).nullable().optional(),
+  prix_gros: z.number().min(0).max(100_000_000).nullable().optional(),
   categorie: z
     .string()
+    .min(1, 'La catégorie est obligatoire')
     .max(100)
-    .default('Général')
     .transform((val) => val.replace(/<[^>]*>?/gm, '')),
 });
 
@@ -51,8 +51,7 @@ export const SaleSchema = z.object({
   produit_nom: z.string().max(150),
   qte: z
     .number()
-    .int('La quantité doit être un nombre entier')
-    .min(1, 'La quantité minimum vendue est 1')
+    .min(0.01, 'La quantité minimum vendue est 0,01')
     .max(100_000, 'Quantité de vente trop élevée'),
   montant_total: z
     .number()
@@ -80,7 +79,8 @@ export const EmployeeSchema = z.object({
   code_pin: z
     .string()
     .regex(/^\d{4}$/, 'Le code PIN doit comporter exactement 4 chiffres'),
-  role: z.enum(['patron', 'vendeuse', 'gestionnaire']).default('vendeuse'),
+  role: z.enum(['patron', 'vendeuse', 'vendeur', 'caissier', 'gerant']).default('vendeur'),
+  autoriser_negociation: z.boolean().default(false),
   status: z.enum(['active', 'inactive', 'deleted']).default('active'),
 });
 

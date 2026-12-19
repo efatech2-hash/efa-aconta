@@ -15,12 +15,19 @@ import {
   History,
   AlertTriangle,
   Award,
+  PackagePlus,
 } from 'lucide-react';
 import type { Patron, Vente, Depense, Credit, Produit, CurrentUser, LogSuppression } from '../lib/types';
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
 import { speakFrench } from '../lib/speech';
-import { getAccord } from '../lib/accord';
+import {
+  getAccord,
+  round2,
+  formatQtyFr,
+  formatMontantExactFr,
+  parseDecimalInput,
+} from '../lib/accord';
 import { logAction } from '../lib/historique';
 import { BoutonRetour } from './BoutonRetour';
 import { supabase } from '../lib/supabase';
@@ -36,9 +43,18 @@ import {
 } from '../lib/supabaseHelper';
 import { getMainStoreId } from '../lib/mesBoutiques';
 import { computeTopSellingProducts, type TopSellingPeriod } from '../lib/topSelling';
+import {
+  checkCaissePourDepense,
+  formatCaisseFcfa,
+  isApportPatronRecord,
+  isAchatMarchandiseRecord,
+  isWithinLast24Hours,
+  isInCurrentMonthLome,
+} from '../lib/caisse';
 
 interface MonArgentCacheEntry {
   ventes: Vente[] | null;
+  apports: Vente[] | null;
   credits: Credit[] | null;
   depenses: Depense[] | null;
   solde: number | null;
@@ -73,7 +89,26 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   const [montantDepense, setMontantDepense] = useState('');
   const [descriptionDepense, setDescriptionDepense] = useState('');
   const [isAddingDepense, setIsAddingDepense] = useState(false);
+  const [depenseError, setDepenseError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  // Modal Apport Patron (Ajouter de l'argent dans la caisse - Patron uniquement)
+  const [showApportModal, setShowApportModal] = useState(false);
+  const [apportMontant, setApportMontant] = useState('');
+  const [apportNote, setApportNote] = useState('');
+  const [apportError, setApportError] = useState<string | null>(null);
+  const [isAddingApport, setIsAddingApport] = useState(false);
+
+  // Modal Achat de Marchandise (Patron, Gérant, Caissier — enregistré dans depenses uniquement)
+  const [showAchatMarchandiseModal, setShowAchatMarchandiseModal] = useState(false);
+  const [achatMarchandiseNom, setAchatMarchandiseNom] = useState('');
+  const [achatMarchandiseMontant, setAchatMarchandiseMontant] = useState('');
+  const [achatMarchandiseNote, setAchatMarchandiseNote] = useState('');
+  const [achatMarchandiseError, setAchatMarchandiseError] = useState<string | null>(null);
+  const [isAddingAchatMarchandise, setIsAddingAchatMarchandise] = useState(false);
+
+  // Filtre liste dépenses 24h par défaut (sans rien supprimer en base)
+  const [showAllDepenses, setShowAllDepenses] = useState(false);
 
   // Modal règlement d'un crédit client
   const [selectedCredit, setSelectedCredit] = useState<Credit | null>(null);
@@ -154,8 +189,10 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   };
 
   const [remoteVentes, setRemoteVentes] = useState<Vente[] | null>(cachedEntry?.ventes ?? null);
+  const [remoteApports, setRemoteApports] = useState<Vente[] | null>(cachedEntry?.apports ?? null);
   const [remoteCredits, setRemoteCredits] = useState<Credit[] | null>(cachedEntry?.credits ?? null);
   const [remoteDepenses, setRemoteDepenses] = useState<Depense[] | null>(cachedEntry?.depenses ?? null);
+  const [localAddedApports, setLocalAddedApports] = useState<Vente[]>([]);
 
   // Filtre date du jour selon le fuseau horaire officiel de Lomé (UTC+0)
   function isDateToday(dateStr?: string): boolean {
@@ -214,8 +251,8 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
               boutique_id: v.boutique_id || currentBtqId,
               produit_id: v.produit_id || '',
               produit_nom: v.produit_nom || '',
-              qte: Number(v.qte) || 1,
-              montant_total: Number(v.montant_total) || 0,
+              qte: Number(v.qte) > 0 ? round2(Number(v.qte)) : 0,
+              montant_total: round2(Number(v.montant_total) || 0),
               client_nom: v.client_nom || '',
               est_credit: Boolean(v.est_credit),
               reste_a_payer: Number(v.reste_a_payer) || 0,
@@ -231,47 +268,64 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
         }
       }
 
+      const fetchedApportsMap = new Map<string, Vente>();
+
       if (transRes.status === 'fulfilled') {
         const { data: tData, error: tErr } = transRes.value;
         if (!tErr && Array.isArray(tData)) {
           ventesQueryOk = true;
           for (const t of tData) {
+            const mappedTx: Vente = {
+              id: t.id,
+              ticket_id: t.ticket_id || t.id,
+              patron_id: t.patron_id || resolvedMainId,
+              boutique_id: t.boutique_id || currentBtqId,
+              produit_id: t.produit_id || '',
+              produit_nom: t.produit_nom || '',
+              qte: Number(t.qte ?? t.quantite) > 0 ? round2(Number(t.qte ?? t.quantite)) : 0,
+              montant_total: round2(Number(t.montant_total ?? t.montant) || 0),
+              client_nom: t.client_nom || '',
+              est_credit: Boolean(t.est_credit),
+              reste_a_payer: Number(t.reste_a_payer) || 0,
+              status: t.status || 'active',
+              is_deleted: Boolean(t.is_deleted),
+              type: t.type,
+              vendu_par_id: t.vendu_par_id || patron.id,
+              vendu_par_nom: t.vendu_par_nom || patron.nom,
+              vendu_par_genre: t.vendu_par_genre || 'femme',
+              date: t.date || t.created_at || new Date().toISOString(),
+              synced: true,
+            };
+            if (isApportPatronRecord(mappedTx)) {
+              fetchedApportsMap.set(mappedTx.id, mappedTx);
+              continue;
+            }
             if (!fetchedVentesMap.has(t.id)) {
-              fetchedVentesMap.set(t.id, {
-                id: t.id,
-                ticket_id: t.ticket_id || t.id,
-                patron_id: t.patron_id || resolvedMainId,
-                boutique_id: t.boutique_id || currentBtqId,
-                produit_id: t.produit_id || '',
-                produit_nom: t.produit_nom || '',
-                qte: Number(t.qte || t.quantite) || 1,
-                montant_total: Number(t.montant_total || t.montant) || 0,
-                client_nom: t.client_nom || '',
-                est_credit: Boolean(t.est_credit),
-                reste_a_payer: Number(t.reste_a_payer) || 0,
-                status: t.status || 'active',
-                is_deleted: Boolean(t.is_deleted),
-                vendu_par_id: t.vendu_par_id || patron.id,
-                vendu_par_nom: t.vendu_par_nom || patron.nom,
-                vendu_par_genre: t.vendu_par_genre || 'femme',
-                date: t.date || t.created_at || new Date().toISOString(),
-                synced: true,
-              });
+              fetchedVentesMap.set(t.id, mappedTx);
             }
           }
         }
       }
 
       let nextVentes: Vente[] | null = null;
+      let nextApports: Vente[] | null = null;
       if (ventesQueryOk) {
         const localUnsyncedVentes = ventes.filter(
-          (v) => v.synced === false && (v.boutique_id ? v.boutique_id === currentBtqId : v.patron_id === currentBtqId)
+          (v) =>
+            v.synced === false &&
+            !isApportPatronRecord(v) &&
+            (v.boutique_id ? v.boutique_id === currentBtqId : v.patron_id === currentBtqId)
         );
         for (const lv of localUnsyncedVentes) {
           if (!fetchedVentesMap.has(lv.id)) fetchedVentesMap.set(lv.id, lv);
         }
         nextVentes = Array.from(fetchedVentesMap.values());
         setRemoteVentes(nextVentes);
+
+        nextApports = Array.from(fetchedApportsMap.values()).sort(
+          (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+        );
+        setRemoteApports(nextApports);
       }
 
       let nextCredits: Credit[] | null = null;
@@ -342,6 +396,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
       const prevCache = monArgentRemoteCache.get(currentBtqId);
       monArgentRemoteCache.set(currentBtqId, {
         ventes: nextVentes ?? prevCache?.ventes ?? null,
+        apports: nextApports ?? prevCache?.apports ?? null,
         credits: nextCredits ?? prevCache?.credits ?? null,
         depenses: nextDepenses ?? prevCache?.depenses ?? null,
         solde: prevCache?.solde ?? remoteSolde,
@@ -357,6 +412,8 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   useEffect(() => {
     const existingCache = monArgentRemoteCache.get(activeBoutiqueId);
     const viewingOwnRow = activeBoutiqueId === patron.id;
+    setDepenseError(null);
+    setLocalAddedApports([]);
     if (existingCache) {
       setRemoteSolde(
         existingCache.solde !== undefined
@@ -364,11 +421,13 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
           : (viewingOwnRow && typeof patron.solde === 'number' ? patron.solde : null)
       );
       if (existingCache.ventes !== null) setRemoteVentes(existingCache.ventes);
+      if (existingCache.apports !== null) setRemoteApports(existingCache.apports);
       if (existingCache.credits !== null) setRemoteCredits(existingCache.credits);
       if (existingCache.depenses !== null) setRemoteDepenses(existingCache.depenses);
     } else {
       setRemoteSolde(viewingOwnRow && typeof patron.solde === 'number' ? patron.solde : null);
       setRemoteVentes(null);
+      setRemoteApports(null);
       setRemoteCredits(null);
       setRemoteDepenses(null);
     }
@@ -431,9 +490,39 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   const effectiveCredits = remoteCredits !== null ? remoteCredits : localScopedCredits;
   const effectiveDepenses = remoteDepenses !== null ? remoteDepenses : localScopedDepenses;
 
-  // Ventes actives (non supprimées)
+  // Apports Patron actifs (entrées de caisse, JAMAIS comptés comme des ventes)
+  const effectiveApports = useMemo(() => {
+    const map = new Map<string, Vente>();
+    for (const a of remoteApports || []) {
+      if (a.status !== 'supprimée' && !(a as any).is_deleted) map.set(a.id, a);
+    }
+    for (const a of localAddedApports) {
+      if (
+        (a.boutique_id ? a.boutique_id === activeBoutiqueId : a.patron_id === activeBoutiqueId) &&
+        !map.has(a.id)
+      ) {
+        map.set(a.id, a);
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    );
+  }, [remoteApports, localAddedApports, activeBoutiqueId]);
+
+  const totalApportsPatron = useMemo(
+    () => round2(effectiveApports.reduce((sum, a) => sum + (Number(a.montant_total) || 0), 0)),
+    [effectiveApports]
+  );
+
+  // Ventes actives (non supprimées, hors Apport Patron)
   const activeVentes = useMemo(
-    () => effectiveVentes.filter((v) => v.status !== 'supprimée' && !(v as any).is_deleted),
+    () =>
+      effectiveVentes.filter(
+        (v) =>
+          v.status !== 'supprimée' &&
+          !(v as any).is_deleted &&
+          !isApportPatronRecord(v)
+      ),
     [effectiveVentes]
   );
 
@@ -445,45 +534,100 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
 
   // Ventes supprimées
   const deletedVentes = useMemo(
-    () => effectiveVentes.filter((v) => v.status === 'supprimée' || (v as any).is_deleted),
+    () =>
+      effectiveVentes.filter(
+        (v) =>
+          (v.status === 'supprimée' || (v as any).is_deleted) &&
+          !isApportPatronRecord(v)
+      ),
     [effectiveVentes]
   );
 
-  // 1. Calculs financiers mémoïsés
+  // 1. Calculs financiers mémoïsés (calcul exact au prorata, sans arrondi entier)
   // TOTAL VENTES = somme ventes actives du jour (24h Lomé)
   const totalVentes = useMemo(
-    () => activeVentesToday.reduce((sum, v) => sum + v.montant_total, 0),
+    () => round2(activeVentesToday.reduce((sum, v) => sum + (Number(v.montant_total) || 0), 0)),
     [activeVentesToday]
   );
-  const totalDepenses = useMemo(
-    () => effectiveDepenses.reduce((sum, d) => sum + d.montant, 0),
+  // Toutes les dépenses triées (plus récentes en haut)
+  const sortedDepenses = useMemo(
+    () =>
+      [...effectiveDepenses].sort(
+        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+      ),
     [effectiveDepenses]
+  );
+
+  // Total cumulé (dépenses simples + achats marchandise) pour le calcul fallback exact de la caisse
+  const totalDepensesAll = useMemo(
+    () => round2(effectiveDepenses.reduce((sum, d) => sum + (Number(d.montant) || 0), 0)),
+    [effectiveDepenses]
+  );
+
+  // Total Dépenses simples du mois courant (ne se remet pas à 0 chaque jour, exclut achat_marchandise)
+  const totalDepensesMois = useMemo(
+    () =>
+      round2(
+        effectiveDepenses
+          .filter((d) => !isAchatMarchandiseRecord(d) && isInCurrentMonthLome(d.date))
+          .reduce((sum, d) => sum + (Number(d.montant) || 0), 0)
+      ),
+    [effectiveDepenses]
+  );
+
+  // Total Achats de Marchandise du mois courant (discret, affiché séparément en bleu)
+  const totalAchatsMarchandiseMois = useMemo(
+    () =>
+      round2(
+        effectiveDepenses
+          .filter((d) => isAchatMarchandiseRecord(d) && isInCurrentMonthLome(d.date))
+          .reduce((sum, d) => sum + (Number(d.montant) || 0), 0)
+      ),
+    [effectiveDepenses]
+  );
+
+  // Liste affichée en bas de Mon Argent : 24 dernières heures par défaut (toggle Voir tout)
+  const displayedDepenses = useMemo(
+    () =>
+      showAllDepenses
+        ? sortedDepenses
+        : sortedDepenses.filter((d) => isWithinLast24Hours(d.date)),
+    [sortedDepenses, showAllDepenses]
   );
 
   // Somme payée des ventes actives
   const totalVentesPayees = useMemo(
     () =>
-      activeVentes.reduce((sum, v) => {
-        const reste = v.est_credit ? (v.reste_a_payer || 0) : 0;
-        const paye = Math.max(0, v.montant_total - reste);
-        return sum + paye;
-      }, 0),
+      round2(
+        activeVentes.reduce((sum, v) => {
+          const reste = v.est_credit ? (Number(v.reste_a_payer) || 0) : 0;
+          const paye = Math.max(0, round2((Number(v.montant_total) || 0) - reste));
+          return sum + paye;
+        }, 0)
+      ),
     [activeVentes]
   );
 
-  // Solde Net Disponible (depuis Supabase boutiques.solde / patrons.solde, sinon ventes payées - dépenses)
-  const soldeCaisse = remoteSolde !== null ? remoteSolde : Math.max(0, totalVentesPayees - totalDepenses);
+  // Solde Net Disponible (depuis Supabase boutiques.solde / patrons.solde, sinon ventes payées + apports patron - toutes dépenses)
+  const soldeCaisse =
+    remoteSolde !== null
+      ? Math.max(0, round2(remoteSolde))
+      : Math.max(0, round2(totalVentesPayees + totalApportsPatron - totalDepensesAll));
 
-  // BÉNÉFICE ESTIMÉ = somme (marge produit x qty) pour ventes actives du jour
+  // BÉNÉFICE ESTIMÉ = montant_total réel encaissé (inclut prix de gros et vente décimale) - (prix_achat * qte exacte)
   const totalBenefice = useMemo(
     () =>
-      activeVentesToday.reduce((sum, v) => {
-        const prod = products.find((p) => p.id === v.produit_id);
-        const prixAchat = prod ? (Number(prod.prix_achat) || 0) : 0;
-        const prixVente = prod ? (Number(prod.prix_vente) || 0) : (v.montant_total / (v.qte || 1));
-        const marge = Math.max(0, prixVente - prixAchat);
-        return sum + (marge * (v.qte || 1));
-      }, 0),
+      round2(
+        activeVentesToday.reduce((sum, v) => {
+          const prod = products.find((p) => p.id === v.produit_id);
+          const qte = round2(Number(v.qte) || 0);
+          const prixAchat = prod ? (Number(prod.prix_achat) || 0) : 0;
+          const coutAchat = round2(prixAchat * qte);
+          const montantReel = round2(Number(v.montant_total) || 0);
+          const beneficeLigne = Math.max(0, round2(montantReel - coutAchat));
+          return sum + beneficeLigne;
+        }, 0)
+      ),
     [activeVentesToday, products]
   );
 
@@ -513,28 +657,31 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   // Synthèse vocale par EFA
   const handleListenReport = () => {
     const benefText = canViewBeneficesAndAmounts
-      ? `, ${Math.max(0, totalBenefice).toLocaleString('fr-FR')} francs de bénéfice`
+      ? `, ${formatMontantExactFr(Math.max(0, totalBenefice))} francs de bénéfice`
       : '';
-    const text = `Aujourd'hui, ${totalVentes.toLocaleString('fr-FR')} francs vendus${benefText}. On te doit ${totalCreditsDus.toLocaleString(
-      'fr-FR'
-    )} francs. Tu as dépensé ${totalDepenses.toLocaleString('fr-FR')} francs. Il te reste ${soldeCaisse.toLocaleString(
-      'fr-FR'
-    )} francs en caisse.`;
+    const text = `Aujourd'hui, ${formatMontantExactFr(totalVentes)} francs vendus${benefText}. On te doit ${formatMontantExactFr(
+      totalCreditsDus
+    )} francs. Dépenses du mois : ${formatMontantExactFr(totalDepensesMois)} francs.${
+      totalAchatsMarchandiseMois > 0
+        ? ` Achats de marchandise du mois : ${formatMontantExactFr(totalAchatsMarchandiseMois)} francs.`
+        : ''
+    } Il te reste ${formatMontantExactFr(soldeCaisse)} francs en caisse.`;
 
     speakFrench(text);
   };
 
-  // Ajout manuel d'une dépense libre
+  // Ajout manuel d'une dépense libre (BLOCAGE STRICT si caisse insuffisante : jamais de solde négatif)
   const handleAddDepense = async (e: React.FormEvent) => {
     e.preventDefault();
-    const montant = parseInt(montantDepense, 10);
+    const montant = round2(parseDecimalInput(montantDepense));
     if (!typeDepense.trim() || isNaN(montant) || montant <= 0) {
-      setFeedback('Indique le type et un montant valide.');
+      setDepenseError('Indique le type et un montant valide.');
       return;
     }
 
     setIsAddingDepense(true);
     setFeedback(null);
+    setDepenseError(null);
 
     // RÈGLE : ID unique neuf avec crypto.randomUUID()
     const depenseId = generatePrefixedId('dep');
@@ -543,19 +690,56 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
     const nowIso = new Date().toISOString();
     const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
 
-    const newDepense: Depense = {
-      id: depenseId,
-      patron_id: resolvedMainId,
-      boutique_id: currentBtqId,
-      type: typeDepense.trim(),
-      montant,
-      description: descriptionDepense.trim() || undefined,
-      cree_par: currentUser.nom,
-      date: nowIso,
-      synced: isOnline,
-    };
-
     try {
+      // 1. Vérifier d'abord le solde réel actuel de LA boutique concernée AVANT tout enregistrement
+      let availableSolde = Math.max(0, round2(soldeCaisse));
+      if (isOnline) {
+        try {
+          const { data: btqData } = await supabase
+            .from('boutiques')
+            .select('solde')
+            .eq('id', currentBtqId)
+            .maybeSingle();
+          if (btqData && btqData.solde !== null && btqData.solde !== undefined && !isNaN(Number(btqData.solde))) {
+            availableSolde = Math.max(0, round2(Number(btqData.solde)));
+          } else {
+            const { data: pData } = await supabase
+              .from('patrons')
+              .select('solde')
+              .eq('id', currentBtqId)
+              .maybeSingle();
+            if (pData && pData.solde !== null && pData.solde !== undefined && !isNaN(Number(pData.solde))) {
+              availableSolde = Math.max(0, round2(Number(pData.solde)));
+            }
+          }
+        } catch (readErr) {
+          console.warn('[MonArgent] Lecture solde avant dépense:', readErr);
+        }
+      }
+
+      const caisseCheck = checkCaissePourDepense(availableSolde, montant);
+      if (!caisseCheck.allowed) {
+        // BLOQUER : ne rien enregistrer, ne pas toucher au solde ni à l'historique
+        setDepenseError(caisseCheck.message || 'Caisse insuffisante.');
+        speakFrench(
+          `Caisse insuffisante. Solde actuel ${formatMontantExactFr(caisseCheck.soldeActuel)} francs. Il manque ${formatMontantExactFr(caisseCheck.manque)} francs.`
+        );
+        setIsAddingDepense(false);
+        return;
+      }
+
+      const newDepense: Depense = {
+        id: depenseId,
+        patron_id: resolvedMainId,
+        boutique_id: currentBtqId,
+        type: typeDepense.trim(),
+        montant,
+        description: descriptionDepense.trim() || undefined,
+        cree_par: currentUser.nom,
+        date: nowIso,
+        synced: isOnline,
+      };
+
       // RÈGLE 5 : depenses = montant, date (PAS created_at)
       const depRecord = buildDepenseSupabasePayload({
         id: depenseId,
@@ -586,6 +770,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
         date: nowIso,
       };
 
+      const updatedSolde = caisseCheck.nouveauSolde;
       let depOnlineSaved = false;
       let txOnlineSaved = false;
 
@@ -614,26 +799,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
             console.warn('[MonArgent] Erreur upsert depenses:', resDep?.error);
           }
 
-          // CAISSE INDÉPENDANTE : Déduire uniquement du solde de currentBtqId (jamais la boutique principale depuis Boutique 2/3)
-          const { data: btqData } = await supabase
-            .from('boutiques')
-            .select('solde')
-            .eq('id', currentBtqId)
-            .maybeSingle();
-          let currentSolde = btqData?.solde !== null && btqData?.solde !== undefined && !isNaN(Number(btqData.solde))
-            ? Number(btqData.solde)
-            : NaN;
-          if (isNaN(currentSolde)) {
-            const { data: pData } = await supabase
-              .from('patrons')
-              .select('solde')
-              .eq('id', currentBtqId)
-              .maybeSingle();
-            currentSolde = pData?.solde !== null && pData?.solde !== undefined && !isNaN(Number(pData.solde))
-              ? Number(pData.solde)
-              : 0;
-          }
-          const updatedSolde = Math.max(0, currentSolde - montant);
+          // CAISSE INDÉPENDANTE : Déduire uniquement du solde de currentBtqId (jamais < 0)
           await supabase.from('boutiques').update({ solde: updatedSolde }).eq('id', currentBtqId);
           await supabase.from('patrons').update({ solde: updatedSolde }).eq('id', currentBtqId);
           setRemoteSolde(updatedSolde);
@@ -647,6 +813,15 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
         } catch (e) {
           console.error('[MonArgent] Erreur Supabase depenses:', e);
         }
+      } else {
+        setRemoteSolde(updatedSolde);
+        patron.solde = updatedSolde;
+        try {
+          await db.patrons.update(currentBtqId, { solde: updatedSolde });
+          if (patron.id !== currentBtqId) {
+            await db.patrons.update(patron.id, { solde: updatedSolde });
+          }
+        } catch {}
       }
 
       if (!depOnlineSaved) {
@@ -670,31 +845,358 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
         employe_id: currentUser.role !== 'patron' ? currentUser.id : null,
         employe_nom: currentUser.nom,
         action_type: 'depense',
-        description: `Dépense ${newDepense.type}: ${montant.toLocaleString('fr-FR')}F (${newDepense.description || 'Sans détail'}) par ${currentUser.nom}`,
+        description: `Dépense ${newDepense.type}: ${formatCaisseFcfa(montant)} (${newDepense.description || 'Sans détail'}) par ${currentUser.nom}`,
         montant,
       });
 
-      speakFrench(`Dépense de ${montant.toLocaleString('fr-FR')} francs enregistrée pour ${typeDepense}.`);
+      speakFrench(`Dépense de ${formatMontantExactFr(montant)} francs enregistrée pour ${typeDepense}.`);
       setFeedback('Dépense enregistrée !');
 
       setTypeDepense('');
       setMontantDepense('');
       setDescriptionDepense('');
+      setDepenseError(null);
       monArgentRemoteCache.delete(currentBtqId);
       await fetchRemoteData();
       onDataRefresh();
     } catch (err) {
       console.error('Erreur dépense:', err);
-      setFeedback("Erreur lors de l'enregistrement.");
+      setDepenseError("Erreur lors de l'enregistrement.");
     } finally {
       setIsAddingDepense(false);
+    }
+  };
+
+  // Achat de Marchandise (Patron, Gérant, Caissier — écrit UNIQUEMENT dans depenses avec type='achat_marchandise', ne touche ni transactions ni stock)
+  const handleAddAchatMarchandise = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanNom = achatMarchandiseNom.trim();
+    const cleanNote = achatMarchandiseNote.trim();
+    const montant = round2(parseDecimalInput(achatMarchandiseMontant));
+
+    if (!cleanNom) {
+      setAchatMarchandiseError('Indique la marchandise achetée.');
+      return;
+    }
+    if (isNaN(montant) || montant <= 0) {
+      setAchatMarchandiseError('Indique un prix / montant valide supérieur à 0.');
+      return;
+    }
+
+    setIsAddingAchatMarchandise(true);
+    setAchatMarchandiseError(null);
+    setFeedback(null);
+    setDepenseError(null);
+
+    const achatId = generatePrefixedId('dep');
+    const currentBtqId = getActiveBoutiqueId(patron);
+    const resolvedMainId = (await resolveMainPatronId(patron)) || mainStoreId;
+    const nowIso = new Date().toISOString();
+    const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
+
+    try {
+      // 1. Vérifier d'abord le solde réel actuel de LA boutique concernée AVANT tout enregistrement
+      let availableSolde = Math.max(0, round2(soldeCaisse));
+      if (isOnline) {
+        try {
+          const { data: btqData } = await supabase
+            .from('boutiques')
+            .select('solde')
+            .eq('id', currentBtqId)
+            .maybeSingle();
+          if (btqData && btqData.solde !== null && btqData.solde !== undefined && !isNaN(Number(btqData.solde))) {
+            availableSolde = Math.max(0, round2(Number(btqData.solde)));
+          } else {
+            const { data: pData } = await supabase
+              .from('patrons')
+              .select('solde')
+              .eq('id', currentBtqId)
+              .maybeSingle();
+            if (pData && pData.solde !== null && pData.solde !== undefined && !isNaN(Number(pData.solde))) {
+              availableSolde = Math.max(0, round2(Number(pData.solde)));
+            }
+          }
+        } catch (readErr) {
+          console.warn('[MonArgent] Lecture solde avant achat marchandise:', readErr);
+        }
+      }
+
+      const caisseCheck = checkCaissePourDepense(availableSolde, montant);
+      if (!caisseCheck.allowed) {
+        setAchatMarchandiseError(caisseCheck.message || 'Caisse insuffisante.');
+        speakFrench(
+          `Caisse insuffisante. Solde actuel ${formatMontantExactFr(caisseCheck.soldeActuel)} francs. Il manque ${formatMontantExactFr(caisseCheck.manque)} francs.`
+        );
+        setIsAddingAchatMarchandise(false);
+        return;
+      }
+
+      const descriptionText = cleanNote ? `${cleanNom} — ${cleanNote}` : cleanNom;
+      const newAchat: Depense = {
+        id: achatId,
+        patron_id: resolvedMainId,
+        boutique_id: currentBtqId,
+        type: 'achat_marchandise',
+        montant,
+        description: descriptionText,
+        cree_par: currentUser.nom,
+        date: nowIso,
+        synced: isOnline,
+      };
+
+      const depRecord = buildDepenseSupabasePayload({
+        id: achatId,
+        patron_id: resolvedMainId,
+        boutique_id: currentBtqId,
+        type: 'achat_marchandise',
+        montant: newAchat.montant,
+        description: descriptionText,
+        cree_par: newAchat.cree_par,
+        date: nowIso,
+      });
+
+      const updatedSolde = caisseCheck.nouveauSolde;
+      let depOnlineSaved = false;
+
+      if (isOnline) {
+        try {
+          await ensurePatronExistsInSupabase(resolvedMainId, patron);
+
+          // Écriture UNIQUEMENT dans la table depenses (jamais dans transactions, jamais de modif stock)
+          const resDep: any = await supabase.from('depenses').upsert(depRecord, { onConflict: 'id' });
+          if (!resDep?.error || resDep?.status === 409 || resDep?.error?.code === '23505') {
+            depOnlineSaved = true;
+          } else {
+            console.warn('[MonArgent] Erreur upsert achat_marchandise:', resDep?.error);
+          }
+
+          await supabase.from('boutiques').update({ solde: updatedSolde }).eq('id', currentBtqId);
+          await supabase.from('patrons').update({ solde: updatedSolde }).eq('id', currentBtqId);
+          setRemoteSolde(updatedSolde);
+          patron.solde = updatedSolde;
+          try {
+            await db.patrons.update(currentBtqId, { solde: updatedSolde });
+            if (patron.id !== currentBtqId) {
+              await db.patrons.update(patron.id, { solde: updatedSolde });
+            }
+          } catch {}
+        } catch (e) {
+          console.error('[MonArgent] Erreur Supabase achat_marchandise:', e);
+        }
+      } else {
+        setRemoteSolde(updatedSolde);
+        patron.solde = updatedSolde;
+        try {
+          await db.patrons.update(currentBtqId, { solde: updatedSolde });
+          if (patron.id !== currentBtqId) {
+            await db.patrons.update(patron.id, { solde: updatedSolde });
+          }
+        } catch {}
+      }
+
+      if (!depOnlineSaved) {
+        newAchat.synced = false;
+        await queueSyncItem('depenses', 'insert', achatId, depRecord);
+      } else {
+        newAchat.synced = true;
+      }
+
+      await db.depenses.put(newAchat);
+
+      await logAction({
+        patron_id: resolvedMainId,
+        user_id: currentUser.id,
+        boutique_id: currentBtqId,
+        qui: currentUser.nom,
+        employe_id: currentUser.role !== 'patron' ? currentUser.id : null,
+        employe_nom: currentUser.nom,
+        action_type: 'achat_marchandise',
+        description: `Achat de Marchandise : ${cleanNom} (${formatCaisseFcfa(montant)})${cleanNote ? ` — ${cleanNote}` : ''} par ${currentUser.nom}`,
+        montant,
+      });
+
+      speakFrench(`Achat de marchandise de ${formatMontantExactFr(montant)} francs enregistré.`);
+      setFeedback(`Achat de Marchandise (${formatCaisseFcfa(montant)}) enregistré !`);
+
+      setAchatMarchandiseNom('');
+      setAchatMarchandiseMontant('');
+      setAchatMarchandiseNote('');
+      setAchatMarchandiseError(null);
+      setShowAchatMarchandiseModal(false);
+      monArgentRemoteCache.delete(currentBtqId);
+      await fetchRemoteData();
+      onDataRefresh();
+    } catch (err) {
+      console.error('Erreur achat marchandise:', err);
+      setAchatMarchandiseError("Erreur lors de l'enregistrement.");
+    } finally {
+      setIsAddingAchatMarchandise(false);
+    }
+  };
+
+  // Apport Patron : ajouter de l'argent dans la caisse (Patron uniquement, enregistré comme entrée et PAS comme vente)
+  const handleAddApportPatron = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (currentUser.role !== 'patron') {
+      setApportError("Action réservée au Patron.");
+      return;
+    }
+
+    const montant = round2(parseDecimalInput(apportMontant));
+    if (isNaN(montant) || montant <= 0) {
+      setApportError('Indique un montant valide supérieur à 0.');
+      return;
+    }
+
+    setIsAddingApport(true);
+    setApportError(null);
+    setFeedback(null);
+    setDepenseError(null);
+
+    const apportId = generatePrefixedId('app');
+    const currentBtqId = getActiveBoutiqueId(patron);
+    const resolvedMainId = (await resolveMainPatronId(patron)) || mainStoreId;
+    const nowIso = new Date().toISOString();
+    const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
+    const cleanNote = apportNote.trim();
+
+    const txApport = {
+      id: apportId,
+      ticket_id: apportId,
+      patron_id: resolvedMainId,
+      boutique_id: currentBtqId,
+      produit_id: 'apport_patron',
+      produit_nom: cleanNote ? `Apport Patron : ${cleanNote}` : 'Apport Patron',
+      qte: 1,
+      quantite: 1,
+      montant,
+      montant_total: montant,
+      type: 'apport_patron',
+      status: 'active',
+      is_deleted: false,
+      vendu_par_id: currentUser.id,
+      vendu_par_nom: currentUser.nom,
+      vendu_par_genre: currentUser.genre,
+      date: nowIso,
+    };
+
+    try {
+      let currentSolde = Math.max(0, round2(soldeCaisse));
+      let txOnlineSaved = false;
+
+      if (isOnline) {
+        try {
+          await ensurePatronExistsInSupabase(resolvedMainId, patron);
+
+          const { data: btqData } = await supabase
+            .from('boutiques')
+            .select('solde')
+            .eq('id', currentBtqId)
+            .maybeSingle();
+          if (btqData && btqData.solde !== null && btqData.solde !== undefined && !isNaN(Number(btqData.solde))) {
+            currentSolde = Math.max(0, round2(Number(btqData.solde)));
+          } else {
+            const { data: pData } = await supabase
+              .from('patrons')
+              .select('solde')
+              .eq('id', currentBtqId)
+              .maybeSingle();
+            if (pData && pData.solde !== null && pData.solde !== undefined && !isNaN(Number(pData.solde))) {
+              currentSolde = Math.max(0, round2(Number(pData.solde)));
+            }
+          }
+
+          const resTx: any = await supabase.from('transactions').upsert(txApport, { onConflict: 'id' });
+          if (!resTx?.error || resTx?.status === 409 || resTx?.error?.code === '23505') {
+            txOnlineSaved = true;
+          } else {
+            console.warn('[MonArgent] Erreur upsert apport_patron:', resTx?.error);
+          }
+
+          const updatedSolde = round2(currentSolde + montant);
+          await supabase.from('boutiques').update({ solde: updatedSolde }).eq('id', currentBtqId);
+          await supabase.from('patrons').update({ solde: updatedSolde }).eq('id', currentBtqId);
+          setRemoteSolde(updatedSolde);
+          patron.solde = updatedSolde;
+          try {
+            await db.patrons.update(currentBtqId, { solde: updatedSolde });
+            if (patron.id !== currentBtqId) {
+              await db.patrons.update(patron.id, { solde: updatedSolde });
+            }
+          } catch {}
+        } catch (err) {
+          console.error('[MonArgent] Erreur Supabase apport_patron:', err);
+        }
+      } else {
+        const updatedSolde = round2(currentSolde + montant);
+        setRemoteSolde(updatedSolde);
+        patron.solde = updatedSolde;
+        try {
+          await db.patrons.update(currentBtqId, { solde: updatedSolde });
+          if (patron.id !== currentBtqId) {
+            await db.patrons.update(patron.id, { solde: updatedSolde });
+          }
+        } catch {}
+      }
+
+      if (!txOnlineSaved) {
+        await queueSyncItem('transactions', 'insert', apportId, txApport);
+      }
+
+      const localApportRecord: Vente = {
+        id: apportId,
+        ticket_id: apportId,
+        patron_id: resolvedMainId,
+        boutique_id: currentBtqId,
+        produit_id: 'apport_patron',
+        produit_nom: txApport.produit_nom,
+        qte: 1,
+        montant_total: montant,
+        est_credit: false,
+        reste_a_payer: 0,
+        vendu_par_id: currentUser.id,
+        vendu_par_nom: currentUser.nom,
+        vendu_par_genre: currentUser.genre,
+        date: nowIso,
+        status: 'active',
+        is_deleted: false,
+        type: 'apport_patron',
+        synced: txOnlineSaved,
+      };
+      setLocalAddedApports((prev) => [localApportRecord, ...prev]);
+
+      await logAction({
+        patron_id: resolvedMainId,
+        user_id: currentUser.id,
+        boutique_id: currentBtqId,
+        qui: currentUser.nom,
+        employe_id: null,
+        employe_nom: currentUser.nom,
+        action_type: 'apport_patron',
+        description: `Apport Patron +${formatCaisseFcfa(montant)}${cleanNote ? ` (${cleanNote})` : ''}`,
+        montant,
+      });
+
+      speakFrench(`Apport Patron de ${formatMontantExactFr(montant)} francs ajouté à la caisse.`);
+      setFeedback(`Apport Patron +${formatCaisseFcfa(montant)} ajouté à la caisse !`);
+      setApportMontant('');
+      setApportNote('');
+      setShowApportModal(false);
+      monArgentRemoteCache.delete(currentBtqId);
+      await fetchRemoteData();
+      onDataRefresh();
+    } catch (err) {
+      console.error('Erreur apport patron:', err);
+      setApportError("Erreur lors de l'ajout à la caisse.");
+    } finally {
+      setIsAddingApport(false);
     }
   };
 
   // Enregistrer le remboursement d'un crédit client
   const handleRembourserCredit = async () => {
     if (!selectedCredit) return;
-    const montantPaye = parseInt(remboursementMontant, 10);
+    const montantPaye = round2(parseDecimalInput(remboursementMontant));
     if (isNaN(montantPaye) || montantPaye <= 0) return;
 
     const currentBtqId = getActiveBoutiqueId(patron);
@@ -910,10 +1412,10 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
             .eq('id', vente.produit_id)
             .maybeSingle();
 
-          if (remoteProd && typeof remoteProd.stock_qte === 'number') {
-            currentStock = remoteProd.stock_qte;
+          if (remoteProd && remoteProd.stock_qte !== null && remoteProd.stock_qte !== undefined && !isNaN(Number(remoteProd.stock_qte))) {
+            currentStock = round2(Number(remoteProd.stock_qte));
           }
-          const restoredStock = currentStock + (vente.qte || 1);
+          const restoredStock = round2(currentStock + (Number(vente.qte) || 0));
           let updProd = supabase
             .from('produits')
             .update({ stock_qte: restoredStock })
@@ -928,7 +1430,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
           console.error('[MonArgent] Erreur remise en stock Supabase:', stkErr);
         }
       } else if (localProd) {
-        const restoredStock = currentStock + (vente.qte || 1);
+        const restoredStock = round2(currentStock + (Number(vente.qte) || 0));
         await db.produits.update(localProd.id, { stock_qte: restoredStock });
       }
 
@@ -1096,12 +1598,12 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
         boutique_id: currentBtqId,
         qui: currentUser.nom,
         action_type: 'suppression',
-        description: `Annulation vente ${vente.qte}x ${vente.produit_nom} (${vente.montant_total}F). Motif: Annulation erreur de saisie`,
+        description: `Annulation vente ${formatQtyFr(vente.qte)}x ${vente.produit_nom} (${formatMontantExactFr(vente.montant_total)}F). Motif: Annulation erreur de saisie`,
         montant: vente.montant_total,
       });
 
       speakFrench(
-        `Vente de ${vente.montant_total.toLocaleString('fr-FR')} francs supprimée. Les ${vente.qte} articles ont été remis en stock.`
+        `Vente de ${formatMontantExactFr(vente.montant_total)} francs supprimée. Les ${formatQtyFr(vente.qte)} articles ont été remis en stock.`
       );
       setFeedback('Vente annulée avec succès et stock réintégré !');
 
@@ -1161,7 +1663,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
                 Solde Net Disponible
               </span>
               <h3 className="text-3xl sm:text-4xl font-black">
-                {soldeCaisse.toLocaleString('fr-FR')} F CFA
+                {formatMontantExactFr(soldeCaisse)} F CFA
               </h3>
             </div>
           </div>
@@ -1182,16 +1684,27 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
           <div>
             Total Ventes :{' '}
             <span className="text-white font-black">
-              {totalVentes.toLocaleString('fr-FR')} F
+              {formatMontantExactFr(totalVentes)} F
             </span>
           </div>
+          {totalApportsPatron > 0 && (
+            <>
+              <div>•</div>
+              <div>
+                Apports Patron :{' '}
+                <span className="text-emerald-100 font-black">
+                  +{formatMontantExactFr(totalApportsPatron)} F
+                </span>
+              </div>
+            </>
+          )}
           {canViewBeneficesAndAmounts && (
             <>
               <div>•</div>
               <div>
                 Bénéfice estimé :{' '}
                 <span className="text-yellow-200 font-black">
-                  +{totalBenefice.toLocaleString('fr-FR')} F
+                  +{formatMontantExactFr(totalBenefice)} F
                 </span>
               </div>
             </>
@@ -1258,7 +1771,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
                 >
                   <div className="flex-1">
                     <h5 className="font-black text-base text-gray-900">
-                      {v.qte}x {v.produit_nom}
+                      {formatQtyFr(v.qte)}x {v.produit_nom}
                     </h5>
                     <p className="text-xs font-bold text-gray-500">
                       Vendu par : <span className="text-[#6C5CE7]">{v.vendu_par_nom}</span>{' '}
@@ -1270,7 +1783,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
                   <div className="flex items-center gap-3">
                     <div className="text-right">
                       <span className="block font-black text-lg text-gray-900">
-                        {v.montant_total.toLocaleString('fr-FR')} F
+                        {formatMontantExactFr(v.montant_total)} F
                       </span>
                       <span
                         className={`inline-block text-[11px] font-black px-2 py-0.5 rounded-full ${
@@ -1313,7 +1826,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
                   >
                     <div>
                       <h5 className="font-black text-sm text-red-950">
-                        Annulé : {dv.qte}x {dv.produit_nom} ({dv.montant_total.toLocaleString('fr-FR')} F)
+                        Annulé : {formatQtyFr(dv.qte)}x {dv.produit_nom} ({formatMontantExactFr(dv.montant_total)} F)
                       </h5>
                       <p className="text-xs font-bold text-red-700 mt-0.5">
                         Client : {dv.client_nom || 'Comptant'} • Par : {dv.vendu_par_nom || 'Patron'} •{' '}
@@ -1333,7 +1846,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
                   >
                     <div>
                       <h5 className="font-black text-sm text-red-950">
-                        Annulé : {log.qte}x {log.produit_nom} ({log.montant.toLocaleString('fr-FR')} F)
+                        Annulé : {formatQtyFr(log.qte)}x {log.produit_nom} ({formatMontantExactFr(log.montant)} F)
                       </h5>
                       <p className="text-xs font-bold text-red-700 mt-0.5">
                         Client : {log.client_nom} • Par : {log.supprime_par} •{' '}
@@ -1412,9 +1925,9 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
 
       {/* CARTE D : DÉPENSES ROUGE (COLONNE OUVERTE & FLEXIBLE) */}
       <div className="bg-white rounded-3xl p-6 border-2 border-[#D63031] shadow-lg">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-red-100 text-[#D63031] flex items-center justify-center">
+            <div className="w-12 h-12 rounded-2xl bg-red-100 text-[#D63031] flex items-center justify-center shrink-0">
               <TrendingUp className="w-7 h-7" />
             </div>
             <div>
@@ -1426,9 +1939,16 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
               </p>
             </div>
           </div>
-          <span className="text-xl font-black text-[#D63031]">
-            Total : {totalDepenses.toLocaleString('fr-FR')} F
-          </span>
+          <div className="text-left sm:text-right">
+            <span className="block text-base sm:text-lg font-black text-[#D63031]">
+              Total Dépenses du mois : {formatMontantExactFr(totalDepensesMois)} F
+            </span>
+            {totalAchatsMarchandiseMois > 0 && (
+              <span className="block text-xs font-black text-[#0984E3]">
+                Achats marchandise (mois) : {formatMontantExactFr(totalAchatsMarchandiseMois)} F
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Formulaire ajout dépense */}
@@ -1476,39 +1996,147 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={isAddingDepense}
-            className="w-full min-h-[64px] rounded-2xl bg-[#D63031] hover:bg-red-700 text-white font-black text-xl flex items-center justify-center gap-2 shadow-md transition active:scale-95"
-          >
-            <Plus className="w-6 h-6 stroke-[3]" />
-            <span>AJOUTER DÉPENSE</span>
-          </button>
+          {depenseError && (
+            <div className="p-4 rounded-2xl bg-red-100 border-2 border-red-400 text-red-900 font-black text-sm whitespace-pre-line flex items-start gap-2.5">
+              <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <span>{depenseError}</span>
+            </div>
+          )}
+
+          <div className={currentUser.role === 'patron' ? 'grid grid-cols-1 sm:grid-cols-3 gap-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
+            <button
+              type="submit"
+              disabled={isAddingDepense}
+              className="w-full min-h-[64px] rounded-2xl bg-[#D63031] hover:bg-red-700 text-white font-black text-base sm:text-lg flex items-center justify-center gap-2 shadow-md transition active:scale-95"
+            >
+              <Plus className="w-6 h-6 stroke-[3]" />
+              <span>AJOUTER DÉPENSE</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAchatMarchandiseError(null);
+                setShowAchatMarchandiseModal(true);
+              }}
+              className="w-full min-h-[64px] rounded-2xl bg-[#0984E3] hover:bg-[#0873c4] text-white font-black text-base sm:text-lg flex items-center justify-center gap-2 shadow-md transition active:scale-95"
+            >
+              <PackagePlus className="w-6 h-6 stroke-[2.5]" />
+              <span>Achat de Marchandise</span>
+            </button>
+
+            {currentUser.role === 'patron' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setApportError(null);
+                  setShowApportModal(true);
+                }}
+                className="w-full min-h-[64px] rounded-2xl bg-[#00B894] hover:bg-emerald-600 text-white font-black text-base sm:text-lg flex items-center justify-center gap-2 shadow-md transition active:scale-95"
+              >
+                <Wallet className="w-6 h-6 stroke-[2.5]" />
+                <span>Apport Patron</span>
+              </button>
+            )}
+          </div>
         </form>
 
-        {/* Liste des dépenses existantes */}
-        {effectiveDepenses.length === 0 ? (
+        {/* Entrées Apport Patron (hors ventes) */}
+        {effectiveApports.length > 0 && (
+          <div className="mb-4 space-y-2">
+            <h4 className="text-xs font-black uppercase text-emerald-700">
+              Apports Patron (entrées de caisse — hors ventes)
+            </h4>
+            <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+              {effectiveApports.map((a) => (
+                <div
+                  key={a.id}
+                  className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between"
+                >
+                  <div>
+                    <h5 className="font-black text-sm text-emerald-950">{a.produit_nom || 'Apport Patron'}</h5>
+                    <p className="text-xs font-bold text-emerald-700">
+                      Par {a.vendu_par_nom} • {new Date(a.date).toLocaleDateString('fr-FR')} {new Date(a.date).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                    </p>
+                  </div>
+                  <span className="text-base font-black text-[#00B894]">
+                    +{formatMontantExactFr(a.montant_total)} F
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Liste des dépenses existantes (24 dernières heures par défaut) */}
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <span className="text-xs font-black uppercase text-gray-500">
+            {showAllDepenses
+              ? `Toutes les dépenses & achats (${sortedDepenses.length})`
+              : `24 dernières heures (${displayedDepenses.length})`}
+          </span>
+          {sortedDepenses.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAllDepenses((prev) => !prev)}
+              className="px-3 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-black transition cursor-pointer"
+            >
+              {showAllDepenses
+                ? 'Afficher 24h seulement'
+                : `Voir dépenses d'hier / Voir tout (${sortedDepenses.length})`}
+            </button>
+          )}
+        </div>
+
+        {displayedDepenses.length === 0 ? (
           <p className="text-center py-4 font-bold text-gray-400 italic">
-            Aucune dépense enregistrée pour l'instant.
+            {sortedDepenses.length === 0
+              ? "Aucune dépense enregistrée pour l'instant."
+              : 'Aucune dépense sur les dernières 24 heures.'}
           </p>
         ) : (
-          <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-            {effectiveDepenses.map((d) => (
-              <div
-                key={d.id}
-                className="p-3 rounded-xl bg-gray-50 border border-gray-200 flex items-center justify-between"
-              >
-                <div>
-                  <h5 className="font-black text-base text-gray-900">{d.type}</h5>
-                  <p className="text-xs font-bold text-gray-400">
-                    Par {d.cree_par} {d.description && `• ${d.description}`}
-                  </p>
+          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+            {displayedDepenses.map((d) => {
+              const isAchat = isAchatMarchandiseRecord(d);
+              return (
+                <div
+                  key={d.id}
+                  className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                    isAchat
+                      ? 'bg-blue-50 border-blue-200'
+                      : 'bg-gray-50 border-gray-200'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <h5
+                      className={`font-black text-base ${
+                        isAchat ? 'text-[#0984E3]' : 'text-gray-900'
+                      }`}
+                    >
+                      {isAchat ? 'Achat de Marchandise' : d.type}
+                    </h5>
+                    <p
+                      className={`text-xs font-bold break-words ${
+                        isAchat ? 'text-blue-700' : 'text-gray-400'
+                      }`}
+                    >
+                      Par {d.cree_par}
+                      {d.description ? ` • ${d.description}` : ''}
+                      {d.date
+                        ? ` • ${new Date(d.date).toLocaleDateString('fr-FR')} ${new Date(d.date).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`
+                        : ''}
+                    </p>
+                  </div>
+                  <span
+                    className={`text-lg font-black shrink-0 ${
+                      isAchat ? 'text-[#0984E3]' : 'text-[#D63031]'
+                    }`}
+                  >
+                    -{formatMontantExactFr(d.montant)} F
+                  </span>
                 </div>
-                <span className="text-lg font-black text-[#D63031]">
-                  -{d.montant.toLocaleString('fr-FR')} F
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -1581,7 +2209,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
                       {item.produit_nom}
                     </h5>
                     <p className="text-xs font-bold text-gray-500">
-                      {item.totalQte} vendu{item.totalQte > 1 ? 's' : ''}
+                      {formatQtyFr(item.totalQte)} vendu{item.totalQte > 1 ? 's' : ''}
                     </p>
                   </div>
                 </div>
@@ -1589,7 +2217,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
                 {canViewBeneficesAndAmounts && (
                   <div className="text-right shrink-0">
                     <span className="block font-black text-lg text-[#00B894]">
-                      {item.totalMontant.toLocaleString('fr-FR')} F
+                      {formatMontantExactFr(item.totalMontant)} F
                     </span>
                   </div>
                 )}
@@ -1613,17 +2241,17 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
 
             <div className="p-4 rounded-2xl bg-red-50 border-2 border-red-200 text-left space-y-2">
               <p className="text-lg font-black text-gray-900">
-                Article : {selectedVenteToDelete.qte}x {selectedVenteToDelete.produit_nom}
+                Article : {formatQtyFr(selectedVenteToDelete.qte)}x {selectedVenteToDelete.produit_nom}
               </p>
               <p className="text-base font-bold text-red-700">
-                Montant : {selectedVenteToDelete.montant_total.toLocaleString('fr-FR')} F CFA
+                Montant : {formatMontantExactFr(selectedVenteToDelete.montant_total)} F CFA
               </p>
               <p className="text-sm font-semibold text-gray-600">
                 Client : {selectedVenteToDelete.client_nom || 'Comptant'}
               </p>
               <div className="pt-2 border-t border-red-200 text-xs font-black text-emerald-700 flex items-center gap-1.5">
                 <RotateCcw className="w-4 h-4" />
-                <span>Le stock ({selectedVenteToDelete.qte} pièce(s)) sera automatiquement réintégré en magasin.</span>
+                <span>Le stock ({formatQtyFr(selectedVenteToDelete.qte)} pièce(s)) sera automatiquement réintégré en magasin.</span>
               </div>
             </div>
 
@@ -1700,6 +2328,187 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Modal Apport Patron (Ajouter de l'argent dans la caisse - Patron uniquement) */}
+      {showApportModal && currentUser.role === 'patron' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <form
+            onSubmit={handleAddApportPatron}
+            className="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl border-4 border-[#00B894] text-center space-y-4"
+          >
+            <div>
+              <h4 className="text-xl font-black text-gray-900">
+                AJOUTER DE L&apos;ARGENT
+              </h4>
+              <p className="text-xs font-bold text-emerald-700 mt-0.5">
+                Apport Patron (entrée de caisse, pas une vente)
+              </p>
+            </div>
+
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+              <span className="text-xs font-bold uppercase text-emerald-700">
+                Solde actuel de la caisse
+              </span>
+              <p className="text-2xl font-black text-[#00B894]">
+                {formatMontantExactFr(soldeCaisse)} F CFA
+              </p>
+            </div>
+
+            <div className="text-left space-y-3">
+              <div>
+                <label className="block text-xs font-black uppercase text-gray-600 mb-1">
+                  Montant à ajouter (F CFA)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  placeholder="Ex : 1000"
+                  value={apportMontant}
+                  onChange={(e) => setApportMontant(e.target.value.replace(/[^0-9.,]/g, ''))}
+                  className="w-full text-2xl font-black text-center p-3 rounded-xl border-2 border-emerald-300 focus:border-[#00B894] focus:outline-none text-gray-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase text-gray-600 mb-1">
+                  Note (optionnel)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex : Appoint caisse, Fonds de caisse..."
+                  value={apportNote}
+                  onChange={(e) => setApportNote(e.target.value)}
+                  className="w-full text-sm font-bold p-3 rounded-xl border border-gray-300 focus:border-[#00B894] focus:outline-none text-gray-900"
+                />
+              </div>
+            </div>
+
+            {apportError && (
+              <div className="p-3 rounded-xl bg-red-100 border border-red-300 text-red-800 text-xs font-black">
+                {apportError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowApportModal(false);
+                  setApportError(null);
+                }}
+                className="py-3 rounded-xl bg-gray-200 text-gray-800 font-bold"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={isAddingApport}
+                className="py-3 rounded-xl bg-[#00B894] text-white font-black shadow-md hover:bg-emerald-600 disabled:opacity-60"
+              >
+                {isAddingApport ? 'Ajout...' : 'Ajouter'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* Modal Achat de Marchandise (Patron, Gérant, Caissier — 3 champs uniquement) */}
+      {showAchatMarchandiseModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <form
+            onSubmit={handleAddAchatMarchandise}
+            className="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl border-4 border-[#0984E3] text-center space-y-4"
+          >
+            <div>
+              <h4 className="text-xl font-black text-[#0984E3]">
+                Achat de Marchandise
+              </h4>
+              <p className="text-xs font-bold text-gray-500 mt-0.5">
+                Séparé des dépenses simples (sans modifier le stock automatiquement)
+              </p>
+            </div>
+
+            <div className="p-3 rounded-xl bg-blue-50 border border-blue-200">
+              <span className="text-xs font-bold uppercase text-blue-700">
+                Solde actuel de la caisse
+              </span>
+              <p className="text-2xl font-black text-[#0984E3]">
+                {formatMontantExactFr(soldeCaisse)} F CFA
+              </p>
+            </div>
+
+            <div className="text-left space-y-3">
+              <div>
+                <label className="block text-xs font-black uppercase text-gray-600 mb-1">
+                  Marchandise achetée *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex : 10 sacs de riz, 5 cartons d'huile"
+                  value={achatMarchandiseNom}
+                  onChange={(e) => setAchatMarchandiseNom(e.target.value)}
+                  className="w-full text-sm font-bold p-3 rounded-xl border-2 border-blue-200 focus:border-[#0984E3] focus:outline-none text-gray-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase text-gray-600 mb-1">
+                  Prix / Montant (F CFA) *
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  placeholder="Ex : 20000"
+                  value={achatMarchandiseMontant}
+                  onChange={(e) => setAchatMarchandiseMontant(e.target.value.replace(/[^0-9.,]/g, ''))}
+                  className="w-full text-2xl font-black text-center p-3 rounded-xl border-2 border-blue-300 focus:border-[#0984E3] focus:outline-none text-gray-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase text-gray-600 mb-1">
+                  Note (optionnel)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Rappel, liste des marchandises achetées..."
+                  value={achatMarchandiseNote}
+                  onChange={(e) => setAchatMarchandiseNote(e.target.value)}
+                  className="w-full text-sm font-bold p-3 rounded-xl border border-gray-300 focus:border-[#0984E3] focus:outline-none text-gray-900"
+                />
+              </div>
+            </div>
+
+            {achatMarchandiseError && (
+              <div className="p-3 rounded-xl bg-red-100 border-2 border-red-400 text-red-900 text-xs font-black whitespace-pre-line text-left">
+                {achatMarchandiseError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAchatMarchandiseModal(false);
+                  setAchatMarchandiseError(null);
+                }}
+                className="py-3 rounded-xl bg-gray-200 text-gray-800 font-bold"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={isAddingAchatMarchandise}
+                className="py-3 rounded-xl bg-[#0984E3] text-white font-black shadow-md hover:bg-[#0873c4] disabled:opacity-60"
+              >
+                {isAddingAchatMarchandise ? 'Enregistrement...' : 'Enregistrer'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

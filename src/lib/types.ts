@@ -1,4 +1,5 @@
-export type Role = 'patron' | 'vendeuse';
+export type Role = 'patron' | 'vendeuse' | 'vendeur' | 'caissier' | 'gerant';
+export type EmployeRole = 'caissier' | 'vendeur' | 'gerant';
 export type Genre = 'femme' | 'homme';
 export type SubscriptionStatus = 'trial' | 'free' | 'populaire' | 'pro' | 'expired';
 
@@ -9,6 +10,7 @@ export interface CurrentUser {
   role: Role;
   genre: Genre;
   photo_url?: string;
+  autoriser_negociation?: boolean;
 }
 
 export interface Patron {
@@ -90,7 +92,8 @@ export interface Employe {
   is_deleted?: boolean; // Employé supprimé
   genre: Genre;
   photo_url?: string;
-  role: 'vendeuse';
+  role: 'vendeuse' | 'vendeur' | 'caissier' | 'gerant';
+  autoriser_negociation?: boolean; // Patron autorise la négociation du prix dans le panier (défaut false)
   subscription_status?: SubscriptionStatus; // Suit automatiquement l'abonnement du patron
   created_at: string;
 }
@@ -105,6 +108,8 @@ export interface Produit {
   prix_vente: number;
   stock_qte: number;
   seuil_alerte: number; // Correction 2: seuil alerte stock bas ajustable, default 5
+  seuil_gros?: number | null; // Quantité à partir de laquelle le prix de gros s'applique automatiquement
+  prix_gros?: number | null; // Prix unitaire de gros
   categorie?: string; // Correction 5: catégorie article
   is_exemple?: boolean; // Marqueur pour produits de démonstration
   status?: 'active' | 'deleted' | string;
@@ -141,6 +146,7 @@ export interface Vente {
   date: string;
   status?: 'active' | 'supprimée';
   is_deleted?: boolean;
+  type?: string;
   synced: boolean;
   items?: VenteItem[]; // Correction 7: Multi-articles dans un panier
 }
@@ -223,6 +229,8 @@ export interface ParsedVoiceCommand {
 export type ActionType =
   | 'vente'
   | 'depense'
+  | 'achat_marchandise'
+  | 'apport_patron'
   | 'credit'
   | 'remboursement_dette'
   | 'ajout_stock'

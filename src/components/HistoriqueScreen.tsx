@@ -36,6 +36,7 @@ import { BoutonRetour } from './BoutonRetour';
 import { supabase } from '../lib/supabase';
 import { getActiveBoutiqueId } from '../lib/deviceAuth';
 import { InventaireView } from './InventaireView';
+import { getEmployeRoleLabel, formatMontantExactFr } from '../lib/accord';
 
 interface HistoriqueScreenProps {
   patron: Patron;
@@ -225,6 +226,18 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
           icon: <span className="text-xs">💸</span>,
           color: 'bg-rose-100 text-rose-900 border-rose-300 font-black',
         };
+      case 'achat_marchandise':
+        return {
+          label: 'Achat de Marchandise',
+          icon: <span className="text-xs">📦</span>,
+          color: 'bg-blue-100 text-blue-900 border-blue-400 font-black',
+        };
+      case 'apport_patron':
+        return {
+          label: 'Apport Patron',
+          icon: <span className="text-xs">💵</span>,
+          color: 'bg-emerald-100 text-emerald-900 border-emerald-400 font-black',
+        };
       case 'credit':
         return {
           label: 'Crédit accordé',
@@ -374,6 +387,8 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
               <option value="all">Toutes les actions</option>
               <option value="vente">🛒 Vente</option>
               <option value="depense">💸 Dépense</option>
+              <option value="achat_marchandise">📦 Achat de Marchandise</option>
+              <option value="apport_patron">💵 Apport Patron</option>
               <option value="credit">📝 Crédit accordé</option>
               <option value="remboursement_dette">💰 Dettes remboursées</option>
               <option value="ajout_stock">📦 Ajout de stock</option>
@@ -396,7 +411,7 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
               <option value="patron">👑 Patron ({patron.nom})</option>
               {employes.map((emp) => (
                 <option key={emp.id} value={emp.id}>
-                  👤 {emp.nom} ({emp.genre === 'femme' ? 'Vendeuse' : 'Vendeur'})
+                  👤 {emp.nom} ({getEmployeRoleLabel(emp.role, emp.genre)})
                 </option>
               ))}
             </select>
@@ -497,7 +512,7 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
                       <td className="py-3.5 px-4 text-right whitespace-nowrap font-black">
                         {act.montant !== undefined && act.montant !== null ? (
                           <span className="text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-xl">
-                            {act.montant.toLocaleString('fr-FR')} F CFA
+                            {formatMontantExactFr(act.montant)} F CFA
                           </span>
                         ) : (
                           <span className="text-gray-300">-</span>

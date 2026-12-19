@@ -1,5 +1,7 @@
 import type { Produit, Vente } from './types';
 import { getOptimizedProductImageUrl } from './imageUtils';
+import { round2 } from './accord';
+import { isNonSaleTransaction } from './caisse';
 
 export type TopSellingPeriod = 'today' | 'week' | 'month';
 
@@ -61,14 +63,7 @@ export function filterVentesByPeriod(
 
   return ventes.filter((v) => {
     if (!v || v.status === 'supprimée' || (v as any).is_deleted) return false;
-    const txType = String((v as any).type || '').toLowerCase();
-    const prodId = String(v.produit_id || '').toLowerCase();
-    if (
-      txType === 'depense' ||
-      txType === 'remboursement_credit' ||
-      prodId === 'depense' ||
-      prodId === 'remboursement_credit'
-    ) {
+    if (isNonSaleTransaction(v)) {
       return false;
     }
     const saleLomeDate = formatDateInLome(v.date);
@@ -122,8 +117,8 @@ export function computeTopSellingProducts(
 
     const existing = aggregated.get(key);
     if (existing) {
-      existing.totalQte += qty;
-      existing.totalMontant += montant;
+      existing.totalQte = round2(existing.totalQte + qty);
+      existing.totalMontant = round2(existing.totalMontant + montant);
       if (!existing.produit_nom && (matchedProd?.nom || rawName)) {
         existing.produit_nom = matchedProd?.nom || rawName;
       }
@@ -133,8 +128,8 @@ export function computeTopSellingProducts(
         produit_id: pid || matchedProd?.id || '',
         produit_nom: matchedProd?.nom || rawName || 'Article',
         photo_url: getOptimizedProductImageUrl(matchedProd?.photo_url, 200),
-        totalQte: qty,
-        totalMontant: montant,
+        totalQte: round2(qty),
+        totalMontant: round2(montant),
       });
     }
   }
