@@ -28,7 +28,8 @@ import {
   formatMontantExactFr,
   parseDecimalInput,
   round2,
-  getEffectiveUnitPrice,
+  getEffectiveLinePricing,
+  type FractionLabel,
 } from '../lib/accord';
 import { VocalInput } from './VocalInput';
 import { logAction } from '../lib/historique';
@@ -63,7 +64,13 @@ interface CartItem extends VenteItem {
   prix_vente_base: number;
   seuil_gros?: number | null;
   prix_gros?: number | null;
+  prix_075?: number | null;
+  prix_05?: number | null;
+  prix_025?: number | null;
   isWholesale?: boolean;
+  isFractionPrice?: boolean;
+  fractionPrice?: number | null;
+  fractionLabel?: FractionLabel | null;
   qtyInput?: string;
 }
 
@@ -249,33 +256,53 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     reste: number;
   } | null>(null);
 
-  // Recalcule une ligne du panier avec prix de gros automatique (sans arrondi entier)
+  // Recalcule une ligne du panier avec prix par fraction exact et prix de gros automatique (sans arrondi entier)
   const buildUpdatedCartItem = useCallback((item: CartItem, nextQty: number, nextInput?: string): CartItem => {
     const cleanQty = round2(nextQty);
-    const { unitPrice, isWholesale } = getEffectiveUnitPrice(
+    const pricing = getEffectiveLinePricing(
       {
         prix_vente: item.prix_vente_base,
         seuil_gros: item.seuil_gros,
         prix_gros: item.prix_gros,
+        prix_075: item.prix_075,
+        prix_05: item.prix_05,
+        prix_025: item.prix_025,
       },
       cleanQty
     );
-    const crossedWholesaleBoundary = Boolean(item.isWholesale) !== isWholesale;
-    const finalUnitPrice = !canNegotiate || crossedWholesaleBoundary
-      ? unitPrice
-      : item.prix_unitaire_negocie;
-    const clampedUnitPrice =
-      isWholesale && currentUser.role !== 'patron' && Number(item.prix_gros) > 0
-        ? Math.max(round2(Number(item.prix_gros)), finalUnitPrice)
-        : finalUnitPrice;
+    const crossedBoundary =
+      Boolean(item.isWholesale) !== pricing.isWholesale ||
+      Boolean(item.isFractionPrice) !== pricing.isFractionPrice ||
+      item.fractionLabel !== pricing.fractionLabel;
+
+    let clampedUnitPrice: number;
+    let nextSousTotal: number;
+
+    if (pricing.isFractionPrice) {
+      const canPatronOverride = currentUser.role === 'patron' && !crossedBoundary && Math.abs(item.prix_unitaire_negocie - pricing.unitPrice) >= 0.01;
+      clampedUnitPrice = canPatronOverride ? item.prix_unitaire_negocie : pricing.unitPrice;
+      nextSousTotal = canPatronOverride ? round2(cleanQty * clampedUnitPrice) : pricing.lineTotal;
+    } else {
+      const finalUnitPrice = !canNegotiate || crossedBoundary
+        ? pricing.unitPrice
+        : item.prix_unitaire_negocie;
+      clampedUnitPrice =
+        pricing.isWholesale && currentUser.role !== 'patron' && Number(item.prix_gros) > 0
+          ? Math.max(round2(Number(item.prix_gros)), finalUnitPrice)
+          : finalUnitPrice;
+      nextSousTotal = round2(cleanQty * clampedUnitPrice);
+    }
 
     return {
       ...item,
       qte: cleanQty,
       qtyInput: nextInput !== undefined ? nextInput : formatQtyFr(cleanQty),
       prix_unitaire_negocie: clampedUnitPrice,
-      isWholesale,
-      sous_total: round2(cleanQty * clampedUnitPrice),
+      isWholesale: pricing.isWholesale,
+      isFractionPrice: pricing.isFractionPrice,
+      fractionPrice: pricing.fractionPrice,
+      fractionLabel: pricing.fractionLabel,
+      sous_total: nextSousTotal,
     };
   }, [canNegotiate, currentUser.role]);
 
@@ -305,7 +332,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
         );
       } else {
         const initialQty = prodStock >= 1 ? 1 : prodStock;
-        const { unitPrice, isWholesale } = getEffectiveUnitPrice(prod, initialQty);
+        const pricing = getEffectiveLinePricing(prod, initialQty);
         return [
           ...prev,
           {
@@ -317,9 +344,15 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
             prix_vente_base: round2(Number(prod.prix_vente) || 0),
             seuil_gros: prod.seuil_gros ?? null,
             prix_gros: prod.prix_gros ?? null,
-            isWholesale,
-            prix_unitaire_negocie: unitPrice,
-            sous_total: round2(initialQty * unitPrice),
+            prix_075: prod.prix_075 ?? null,
+            prix_05: prod.prix_05 ?? null,
+            prix_025: prod.prix_025 ?? null,
+            isWholesale: pricing.isWholesale,
+            isFractionPrice: pricing.isFractionPrice,
+            fractionPrice: pricing.fractionPrice,
+            fractionLabel: pricing.fractionLabel,
+            prix_unitaire_negocie: pricing.unitPrice,
+            sous_total: pricing.lineTotal,
             stockMax: prodStock,
           },
         ];
@@ -394,6 +427,10 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     setCart((prev) =>
       prev.map((item) => {
         if (item.produit_id === produitId) {
+          // Employé (Vendeur, Caissier, Gérant) : interdiction stricte de négocier / baisser un prix fraction fixé
+          if (item.isFractionPrice && currentUser.role !== 'patron') {
+            return item;
+          }
           const minAllowed =
             item.isWholesale && currentUser.role !== 'patron' && Number(item.prix_gros) > 0
               ? round2(Number(item.prix_gros))
@@ -469,7 +506,10 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
 
     cart.forEach((item) => {
       doc.text(item.produit_nom.substring(0, 18), 5, y);
-      doc.text(`${formatQtyFr(item.qte)} x ${formatMontantExactFr(item.prix_unitaire_negocie)}F`, 43, y);
+      const qtyPriceLabel = item.isFractionPrice
+        ? `${formatQtyFr(item.qte)} (prix fixe)`
+        : `${formatQtyFr(item.qte)} x ${formatMontantExactFr(item.prix_unitaire_negocie)}F`;
+      doc.text(qtyPriceLabel, 43, y);
       doc.text(`${formatMontantExactFr(item.sous_total)}F`, 75, y, { align: 'right' });
       y += 5;
     });
@@ -544,25 +584,48 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
 
     const cartSnapshot = cart.map((item) => {
       const cleanQty = round2(item.qte);
-      const { unitPrice, isWholesale } = getEffectiveUnitPrice(
+      const pricing = getEffectiveLinePricing(
         {
           prix_vente: item.prix_vente_base,
           seuil_gros: item.seuil_gros,
           prix_gros: item.prix_gros,
+          prix_075: item.prix_075,
+          prix_05: item.prix_05,
+          prix_025: item.prix_025,
         },
         cleanQty
       );
-      const finalUnitPrice = !canNegotiate
-        ? unitPrice
-        : isWholesale && currentUser.role !== 'patron' && Number(item.prix_gros) > 0
-        ? Math.max(round2(Number(item.prix_gros)), item.prix_unitaire_negocie)
-        : item.prix_unitaire_negocie;
+
+      let finalUnitPrice: number;
+      let finalSousTotal: number;
+
+      if (pricing.isFractionPrice) {
+        if (currentUser.role !== 'patron') {
+          finalUnitPrice = pricing.unitPrice;
+          finalSousTotal = pricing.lineTotal;
+        } else {
+          const isUnmodified = Math.abs(item.prix_unitaire_negocie - pricing.unitPrice) < 0.01;
+          finalUnitPrice = isUnmodified ? pricing.unitPrice : item.prix_unitaire_negocie;
+          finalSousTotal = isUnmodified ? pricing.lineTotal : round2(cleanQty * finalUnitPrice);
+        }
+      } else {
+        finalUnitPrice = !canNegotiate
+          ? pricing.unitPrice
+          : pricing.isWholesale && currentUser.role !== 'patron' && Number(item.prix_gros) > 0
+          ? Math.max(round2(Number(item.prix_gros)), item.prix_unitaire_negocie)
+          : item.prix_unitaire_negocie;
+        finalSousTotal = round2(cleanQty * finalUnitPrice);
+      }
+
       return {
         ...item,
         qte: cleanQty,
-        isWholesale,
+        isWholesale: pricing.isWholesale,
+        isFractionPrice: pricing.isFractionPrice,
+        fractionPrice: pricing.fractionPrice,
+        fractionLabel: pricing.fractionLabel,
         prix_unitaire_negocie: finalUnitPrice,
-        sous_total: round2(cleanQty * finalUnitPrice),
+        sous_total: finalSousTotal,
       };
     });
     const totalSnapshot = round2(cartSnapshot.reduce((sum, item) => sum + item.sous_total, 0));
@@ -1253,6 +1316,11 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
                             Prix de gros appliqué
                           </span>
                         )}
+                        {item.isFractionPrice && (
+                          <span className="inline-block text-[10px] font-black text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full mt-0.5">
+                            Prix {item.fractionLabel} fixé : {formatMontantExactFr(item.fractionPrice ?? item.sous_total)} F
+                          </span>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -1297,9 +1365,16 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
                         </button>
                       </div>
 
-                      {/* PRIX UNITAIRE : éditable uniquement si Patron ou employé autorisé */}
+                      {/* PRIX UNITAIRE : éditable uniquement si Patron ou employé autorisé (verrouillé si prix fraction fixé pour employé) */}
                       <div>
-                        {canNegotiate ? (
+                        {item.isFractionPrice && currentUser.role !== 'patron' ? (
+                          <div
+                            className="w-full text-right py-1 px-2 rounded-xl border border-amber-300 font-black text-xs bg-amber-50 text-amber-900"
+                            title="Prix par fraction fixé (non négociable)"
+                          >
+                            {formatMontantExactFr(item.fractionPrice ?? item.sous_total)} F (fixe)
+                          </div>
+                        ) : canNegotiate ? (
                           <div className="relative">
                             <input
                               type="text"
@@ -1343,7 +1418,11 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
                     </div>
 
                     <div className="flex justify-between text-xs font-bold text-gray-500 pt-1 border-t border-gray-200/60">
-                      <span>Sous-total ({formatQtyFr(item.qte)} x {formatMontantExactFr(item.prix_unitaire_negocie)} F) :</span>
+                      <span>
+                        {item.isFractionPrice
+                          ? `Sous-total (${formatQtyFr(item.qte)}) :`
+                          : `Sous-total (${formatQtyFr(item.qte)} x ${formatMontantExactFr(item.prix_unitaire_negocie)} F) :`}
+                      </span>
                       <span className="font-black text-[#00B894] text-sm">
                         {formatMontantExactFr(item.sous_total)} F
                       </span>

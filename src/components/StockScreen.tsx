@@ -19,6 +19,7 @@ import {
   Lock,
   SlidersHorizontal,
   PackagePlus,
+  Calculator,
 } from 'lucide-react';
 import type { Patron, Produit } from '../lib/types';
 import { db } from '../lib/db';
@@ -26,7 +27,14 @@ import { queueSyncItem } from '../lib/sync';
 import { speakFrench } from '../lib/speech';
 import { logAction } from '../lib/historique';
 import { logAuditEvent } from '../lib/auditLogs';
-import { formatQtyFr, formatMontantExactFr, parseDecimalInput, round2 } from '../lib/accord';
+import {
+  formatQtyFr,
+  formatMontantExactFr,
+  parseDecimalInput,
+  round2,
+  normalizeOptionalPositivePrice,
+  buildFractionPriceAuditChanges,
+} from '../lib/accord';
 import { canAddArticle, getArticleLimitInfo, checkCanAddProduct, getLimites, getTotalProductsCountByPatron } from '../lib/checkLimits';
 import {
   isProActive,
@@ -34,6 +42,7 @@ import {
 } from '../lib/mesBoutiques';
 import { BoutonRetour } from './BoutonRetour';
 import { NouvelArrivageModal } from './NouvelArrivageModal';
+import { PrixCalculatriceModal } from './PrixCalculatriceModal';
 import { deleteProductWithStorageCleanup } from '../lib/productDelete';
 import { checkProductQuota, uploadProductImage } from '../lib/productStorage';
 import { normalizePlanForCompression, type ProductPlan } from '../lib/productCompressor';
@@ -208,6 +217,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const [editSeuilAlerte, setEditSeuilAlerte] = useState<number>(5);
   const [editSeuilGros, setEditSeuilGros] = useState<string>('');
   const [editPrixGros, setEditPrixGros] = useState<string>('');
+  const [editPrix075, setEditPrix075] = useState<string>('');
+  const [editPrix05, setEditPrix05] = useState<string>('');
+  const [editPrix025, setEditPrix025] = useState<string>('');
   const [editPhotoUrl, setEditPhotoUrl] = useState('');
 
   // Modal Confirmation Suppression
@@ -223,7 +235,11 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const [newSeuilAlerte, setNewSeuilAlerte] = useState(5);
   const [newSeuilGros, setNewSeuilGros] = useState<string>('');
   const [newPrixGros, setNewPrixGros] = useState<string>('');
+  const [newPrix075, setNewPrix075] = useState<string>('');
+  const [newPrix05, setNewPrix05] = useState<string>('');
+  const [newPrix025, setNewPrix025] = useState<string>('');
   const [advancedModalMode, setAdvancedModalMode] = useState<'new' | 'edit' | null>(null);
+  const [calcModalMode, setCalcModalMode] = useState<'new' | 'edit' | null>(null);
   const [newPhotoUrl, setNewPhotoUrl] = useState(
     'https://images.unsplash.com/photo-1578587018452-892bacefd3f2?auto=format&fit=crop&w=600&q=80'
   );
@@ -290,6 +306,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
               seuil_alerte: Number(p.seuil_alerte) ?? 5,
               seuil_gros: p.seuil_gros !== null && p.seuil_gros !== undefined && Number(p.seuil_gros) > 0 ? round2(Number(p.seuil_gros)) : null,
               prix_gros: p.prix_gros !== null && p.prix_gros !== undefined && Number(p.prix_gros) > 0 ? round2(Number(p.prix_gros)) : null,
+              prix_075: p.prix_075 !== null && p.prix_075 !== undefined && Number(p.prix_075) > 0 ? round2(Number(p.prix_075)) : null,
+              prix_05: p.prix_05 !== null && p.prix_05 !== undefined && Number(p.prix_05) > 0 ? round2(Number(p.prix_05)) : null,
+              prix_025: p.prix_025 !== null && p.prix_025 !== undefined && Number(p.prix_025) > 0 ? round2(Number(p.prix_025)) : null,
               categorie: p.categorie || '',
               photo_url: p.photo_url || '',
               status: p.status || 'active',
@@ -302,7 +321,18 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             fresh.length !== activeProducts.length ||
             fresh.some((f, idx) => {
               const cur = activeProducts[idx];
-              return !cur || cur.id !== f.id || cur.stock_qte !== f.stock_qte || cur.prix_vente !== f.prix_vente || cur.nom !== f.nom;
+              return (
+                !cur ||
+                cur.id !== f.id ||
+                cur.stock_qte !== f.stock_qte ||
+                cur.prix_vente !== f.prix_vente ||
+                cur.nom !== f.nom ||
+                cur.prix_075 !== f.prix_075 ||
+                cur.prix_05 !== f.prix_05 ||
+                cur.prix_025 !== f.prix_025 ||
+                cur.prix_gros !== f.prix_gros ||
+                cur.seuil_gros !== f.seuil_gros
+              );
             });
 
           if (hasChanged) {
@@ -375,6 +405,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     setEditSeuilAlerte(p.seuil_alerte ?? 5);
     setEditSeuilGros(p.seuil_gros && Number(p.seuil_gros) > 0 ? formatQtyFr(p.seuil_gros) : '');
     setEditPrixGros(p.prix_gros && Number(p.prix_gros) > 0 ? String(p.prix_gros) : '');
+    setEditPrix075(p.prix_075 && Number(p.prix_075) > 0 ? String(p.prix_075) : '');
+    setEditPrix05(p.prix_05 && Number(p.prix_05) > 0 ? String(p.prix_05) : '');
+    setEditPrix025(p.prix_025 && Number(p.prix_025) > 0 ? String(p.prix_025) : '');
     setEditPhotoUrl(p.photo_url || '');
 
     // Restauration d'un brouillon d'édition si l'OS avait déchargé la vue
@@ -533,6 +566,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     const numQte = round2(parsedQte);
     const seuilGrosVal = !isNaN(parsedSeuilGros) && parsedSeuilGros > 0 ? round2(parsedSeuilGros) : null;
     const prixGrosVal = !isNaN(parsedPrixGros) && parsedPrixGros > 0 ? round2(parsedPrixGros) : null;
+    const prix075Val = normalizeOptionalPositivePrice(editPrix075);
+    const prix05Val = normalizeOptionalPositivePrice(editPrix05);
+    const prix025Val = normalizeOptionalPositivePrice(editPrix025);
 
     if (isNaN(parsedVente) || numVente <= 0) {
       alert('Prix de vente invalide');
@@ -554,6 +590,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         seuil_alerte: editSeuilAlerte,
         seuil_gros: seuilGrosVal && prixGrosVal ? seuilGrosVal : null,
         prix_gros: seuilGrosVal && prixGrosVal ? prixGrosVal : null,
+        prix_075: prix075Val,
+        prix_05: prix05Val,
+        prix_025: prix025Val,
         photo_url: editPhotoUrl,
       };
 
@@ -578,6 +617,30 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         details: `Modification article ${editNom.trim()} (Stock ${formatQtyFr(Number(editingProduct.stock_qte) || 0)} → ${formatQtyFr(numQte)}, Prix ${formatMontantExactFr(numVente)}F)`,
         montant: numVente,
       });
+
+      const fractionAuditChanges = buildFractionPriceAuditChanges(
+        {
+          prix_075: editingProduct.prix_075,
+          prix_05: editingProduct.prix_05,
+          prix_025: editingProduct.prix_025,
+        },
+        {
+          prix_075: prix075Val,
+          prix_05: prix05Val,
+          prix_025: prix025Val,
+        }
+      );
+      for (const changeMsg of fractionAuditChanges) {
+        logAuditEvent({
+          boutique_id: patron.id,
+          patron_id: mainStoreId || patron.id,
+          employe_id: null,
+          employe_nom: currentUserName || patron.nom,
+          employe_role: currentUserName && currentUserName !== patron.nom ? 'gerant' : 'patron',
+          action: 'prix_fraction_modifie',
+          details: `${editNom.trim()} — ${changeMsg}`,
+        });
+      }
 
       speakFrench(`Article ${editNom} mis à jour avec succès.`);
       setFeedback(`Article "${editNom}" modifié avec succès !`);
@@ -650,6 +713,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     const numQte = isNaN(parsedQte) ? 0 : round2(Math.max(0, parsedQte));
     const seuilGrosVal = !isNaN(parsedSeuilGros) && parsedSeuilGros > 0 ? round2(parsedSeuilGros) : null;
     const prixGrosVal = !isNaN(parsedPrixGros) && parsedPrixGros > 0 ? round2(parsedPrixGros) : null;
+    const prix075Val = normalizeOptionalPositivePrice(newPrix075);
+    const prix05Val = normalizeOptionalPositivePrice(newPrix05);
+    const prix025Val = normalizeOptionalPositivePrice(newPrix025);
 
     if (isNaN(parsedVente) || numVente <= 0) {
       alert('Prix de vente requis');
@@ -683,6 +749,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         seuil_alerte: newSeuilAlerte,
         seuil_gros: seuilGrosVal && prixGrosVal ? seuilGrosVal : null,
         prix_gros: seuilGrosVal && prixGrosVal ? prixGrosVal : null,
+        prix_075: prix075Val,
+        prix_05: prix05Val,
+        prix_025: prix025Val,
         photo_url: finalPhoto,
         created_at: new Date().toISOString(),
       };
@@ -702,6 +771,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             seuil_alerte: newProd.seuil_alerte,
             seuil_gros: newProd.seuil_gros,
             prix_gros: newProd.prix_gros,
+            prix_075: newProd.prix_075,
+            prix_05: newProd.prix_05,
+            prix_025: newProd.prix_025,
             photo_url: finalPhoto,
             created_at: newProd.created_at,
           },
@@ -742,6 +814,22 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         montant: numQte * numVente,
       });
 
+      const fractionAuditNew = buildFractionPriceAuditChanges(
+        { prix_075: null, prix_05: null, prix_025: null },
+        { prix_075: prix075Val, prix_05: prix05Val, prix_025: prix025Val }
+      );
+      for (const changeMsg of fractionAuditNew) {
+        logAuditEvent({
+          boutique_id: patron.id,
+          patron_id: mainStoreId || patron.id,
+          employe_id: null,
+          employe_nom: currentUserName || patron.nom,
+          employe_role: currentUserName && currentUserName !== patron.nom ? 'gerant' : 'patron',
+          action: 'prix_fraction_modifie',
+          details: `${newProd.nom} — ${changeMsg}`,
+        });
+      }
+
       speakFrench(`Article ${newProd.nom} ajouté au stock.`);
       setFeedback(`Article "${newProd.nom}" ajouté avec succès !`);
       clearFormState('quick_add_product');
@@ -753,6 +841,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       setNewStockQte('10');
       setNewSeuilGros('');
       setNewPrixGros('');
+      setNewPrix075('');
+      setNewPrix05('');
+      setNewPrix025('');
       setNewPhotoUrl('');
       stockFetchCache.delete(patron.id);
       onRefresh();
@@ -1097,8 +1188,8 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 </div>
               </div>
 
-              {/* Prix Achat & Prix Vente */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Prix Achat, Calculatrice discrète & Prix Vente */}
+              <div className="space-y-2.5">
                 <div>
                   <label className="block text-sm font-black text-gray-800 mb-1">
                     Prix d'achat (F CFA) :
@@ -1110,6 +1201,17 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                     onChange={(e) => setEditPrixAchat(e.target.value)}
                     className="w-full text-xl font-black p-3.5 rounded-2xl border-2 border-gray-300 focus:border-gray-500 focus:outline-none bg-gray-50 text-gray-900"
                   />
+                </div>
+
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setCalcModalMode('edit')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0984E3] border border-blue-200 text-xs font-black transition cursor-pointer"
+                  >
+                    <Calculator className="w-3.5 h-3.5" />
+                    <span>🧮 Calculatrice de prix</span>
+                  </button>
                 </div>
 
                 <div>
@@ -1296,7 +1398,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-2.5">
                 <div>
                   <label className="block text-sm font-black text-gray-800 mb-1">
                     Prix d'achat (F CFA) :
@@ -1309,6 +1411,17 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                     onChange={(e) => setNewPrixAchat(e.target.value)}
                     className="w-full text-xl font-black p-3.5 rounded-2xl border-2 border-gray-300 focus:border-emerald-500 focus:outline-none bg-gray-50 text-gray-900"
                   />
+                </div>
+
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setCalcModalMode('new')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0984E3] border border-blue-200 text-xs font-black transition cursor-pointer"
+                  >
+                    <Calculator className="w-3.5 h-3.5" />
+                    <span>🧮 Calculatrice de prix</span>
+                  </button>
                 </div>
 
                 <div>
@@ -1435,14 +1548,14 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         </div>
       )}
 
-      {/* MINI MODAL AVANCÉ : PRIX DE GROS OPTIONNEL */}
+      {/* MINI MODAL AVANCÉ : PRIX DE GROS + PRIX PAR FRACTION OPTIONNELS */}
       {advancedModalMode && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl border-2 border-[#6C5CE7] space-y-4">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in overflow-y-auto">
+          <div className="w-full max-w-sm bg-white rounded-3xl p-5 sm:p-6 shadow-2xl border-2 border-[#6C5CE7] space-y-4 my-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-2">
               <h4 className="text-lg font-black text-gray-900 flex items-center gap-2">
                 <SlidersHorizontal className="w-5 h-5 text-[#6C5CE7]" />
-                <span>Options avancées (Gros)</span>
+                <span>Options avancées</span>
               </h4>
               <button
                 type="button"
@@ -1453,7 +1566,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
               </button>
             </div>
             <p className="text-xs font-bold text-gray-500">
-              Facultatif : laissez vide si ce produit n'a pas de prix de gros.
+              Facultatif : laissez vide si ce produit n'a pas de prix de gros ni de prix par fraction.
             </p>
             <div className="space-y-3">
               <div>
@@ -1490,6 +1603,63 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                   className="w-full text-lg font-black p-3 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
                 />
               </div>
+
+              <div className="pt-3 border-t border-gray-200 space-y-2.5">
+                <p className="text-xs font-black text-[#6C5CE7]">
+                  Prix par fraction (optionnel, prix total exact) :
+                </p>
+                <div>
+                  <label className="block text-xs font-black text-gray-700 mb-1">
+                    Prix pour 0,75 (Trois quarts)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex : 8000"
+                    value={advancedModalMode === 'edit' ? editPrix075 : newPrix075}
+                    onChange={(e) => {
+                      const v = e.target.value.replace(/[^0-9.,]/g, '');
+                      if (advancedModalMode === 'edit') setEditPrix075(v);
+                      else setNewPrix075(v);
+                    }}
+                    className="w-full text-base font-black p-2.5 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-black text-gray-700 mb-1">
+                    Prix pour 0,5 (Demi)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex : 5500"
+                    value={advancedModalMode === 'edit' ? editPrix05 : newPrix05}
+                    onChange={(e) => {
+                      const v = e.target.value.replace(/[^0-9.,]/g, '');
+                      if (advancedModalMode === 'edit') setEditPrix05(v);
+                      else setNewPrix05(v);
+                    }}
+                    className="w-full text-base font-black p-2.5 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-black text-gray-700 mb-1">
+                    Prix pour 0,25 (Quart)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex : 3000"
+                    value={advancedModalMode === 'edit' ? editPrix025 : newPrix025}
+                    onChange={(e) => {
+                      const v = e.target.value.replace(/[^0-9.,]/g, '');
+                      if (advancedModalMode === 'edit') setEditPrix025(v);
+                      else setNewPrix025(v);
+                    }}
+                    className="w-full text-base font-black p-2.5 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
+                  />
+                </div>
+              </div>
             </div>
             <div className="flex gap-2 pt-2">
               <button
@@ -1498,9 +1668,15 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                   if (advancedModalMode === 'edit') {
                     setEditSeuilGros('');
                     setEditPrixGros('');
+                    setEditPrix075('');
+                    setEditPrix05('');
+                    setEditPrix025('');
                   } else {
                     setNewSeuilGros('');
                     setNewPrixGros('');
+                    setNewPrix075('');
+                    setNewPrix05('');
+                    setNewPrix025('');
                   }
                 }}
                 className="px-4 py-2.5 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs"
@@ -1517,6 +1693,24 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* CALCULATRICE DE PRIX OPTIONNELLE (par-dessus le modal produit) */}
+      {calcModalMode && (
+        <PrixCalculatriceModal
+          initialPrixAchat={calcModalMode === 'edit' ? editPrixAchat : newPrixAchat}
+          onClose={() => setCalcModalMode(null)}
+          onApply={({ coutTotalReel, prixVenteConseille }) => {
+            if (calcModalMode === 'edit') {
+              setEditPrixAchat(String(coutTotalReel));
+              if (prixVenteConseille > 0) setEditPrixVente(String(prixVenteConseille));
+            } else {
+              setNewPrixAchat(String(coutTotalReel));
+              if (prixVenteConseille > 0) setNewPrixVente(String(prixVenteConseille));
+            }
+            setCalcModalMode(null);
+          }}
+        />
       )}
       {showNouvelArrivage && (
         <NouvelArrivageModal

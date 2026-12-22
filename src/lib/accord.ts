@@ -160,3 +160,124 @@ export function getEffectiveUnitPrice(
   return { unitPrice: basePrice, isWholesale: false };
 }
 
+export interface FractionPriceFields {
+  prix_075?: number | null;
+  prix_05?: number | null;
+  prix_025?: number | null;
+}
+
+export type FractionLabel = '0,75' | '0,5' | '0,25';
+
+export function normalizeOptionalPositivePrice(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const parsed = typeof raw === 'number' ? raw : parseDecimalInput(String(raw));
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return round2(parsed);
+}
+
+/**
+ * Retourne le prix total fixé si la quantité correspond EXACTEMENT à 0,75 / 0,5 / 0,25
+ * et si le commerçant a renseigné ce prix dans Avancé.
+ */
+export function getFractionPriceInfo(
+  product: FractionPriceFields,
+  qty: number
+): {
+  isFractionPrice: boolean;
+  fractionPrice: number | null;
+  fractionLabel: FractionLabel | null;
+  field: keyof FractionPriceFields | null;
+} {
+  const cleanQty = round2(Number(qty) || 0);
+  if (Math.abs(cleanQty - 0.75) < 1e-6) {
+    const p = normalizeOptionalPositivePrice(product.prix_075);
+    if (p !== null) {
+      return { isFractionPrice: true, fractionPrice: p, fractionLabel: '0,75', field: 'prix_075' };
+    }
+  } else if (Math.abs(cleanQty - 0.5) < 1e-6) {
+    const p = normalizeOptionalPositivePrice(product.prix_05);
+    if (p !== null) {
+      return { isFractionPrice: true, fractionPrice: p, fractionLabel: '0,5', field: 'prix_05' };
+    }
+  } else if (Math.abs(cleanQty - 0.25) < 1e-6) {
+    const p = normalizeOptionalPositivePrice(product.prix_025);
+    if (p !== null) {
+      return { isFractionPrice: true, fractionPrice: p, fractionLabel: '0,25', field: 'prix_025' };
+    }
+  }
+  return { isFractionPrice: false, fractionPrice: null, fractionLabel: null, field: null };
+}
+
+/**
+ * Calcule le prix effectif d'une ligne de vente :
+ * 1. Si quantité exacte 0,75 / 0,5 / 0,25 ET prix fraction fixé -> applique ce prix TOTAL exact.
+ * 2. Sinon -> calcule exactement comme avant (prix de gros ou prix normal).
+ */
+export function getEffectiveLinePricing(
+  product: {
+    prix_vente: number;
+    seuil_gros?: number | null;
+    prix_gros?: number | null;
+    prix_075?: number | null;
+    prix_05?: number | null;
+    prix_025?: number | null;
+  },
+  qty: number
+): {
+  unitPrice: number;
+  lineTotal: number;
+  isWholesale: boolean;
+  isFractionPrice: boolean;
+  fractionPrice: number | null;
+  fractionLabel: FractionLabel | null;
+} {
+  const cleanQty = round2(Number(qty) || 0);
+  const fraction = getFractionPriceInfo(product, cleanQty);
+  if (fraction.isFractionPrice && fraction.fractionPrice !== null && cleanQty > 0) {
+    return {
+      unitPrice: round2(fraction.fractionPrice / cleanQty),
+      lineTotal: fraction.fractionPrice,
+      isWholesale: false,
+      isFractionPrice: true,
+      fractionPrice: fraction.fractionPrice,
+      fractionLabel: fraction.fractionLabel,
+    };
+  }
+  const { unitPrice, isWholesale } = getEffectiveUnitPrice(product, cleanQty);
+  return {
+    unitPrice,
+    lineTotal: round2(cleanQty * unitPrice),
+    isWholesale,
+    isFractionPrice: false,
+    fractionPrice: null,
+    fractionLabel: null,
+  };
+}
+
+/**
+ * Construit les messages d'audit lisibles quand le Patron / Gérant modifie un prix par fraction.
+ * Exemple : "Prix 0,5 modifié : 5000 -> 5500"
+ */
+export function buildFractionPriceAuditChanges(
+  oldPrices: FractionPriceFields,
+  newPrices: FractionPriceFields
+): string[] {
+  const defs: Array<{ key: keyof FractionPriceFields; label: FractionLabel }> = [
+    { key: 'prix_075', label: '0,75' },
+    { key: 'prix_05', label: '0,5' },
+    { key: 'prix_025', label: '0,25' },
+  ];
+  const changes: string[] = [];
+  for (const { key, label } of defs) {
+    const oldVal = normalizeOptionalPositivePrice(oldPrices[key]);
+    const newVal = normalizeOptionalPositivePrice(newPrices[key]);
+    if (oldVal !== newVal) {
+      const oldTxt = oldVal !== null ? String(oldVal) : 'Non défini';
+      const newTxt = newVal !== null ? String(newVal) : 'Supprimé';
+      changes.push(`Prix ${label} modifié : ${oldTxt} -> ${newTxt}`);
+    }
+  }
+  return changes;
+}
+
+

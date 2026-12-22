@@ -112,6 +112,9 @@ export interface Produit {
   seuil_alerte: number; // Correction 2: seuil alerte stock bas ajustable, default 5
   seuil_gros?: number | null; // Quantité à partir de laquelle le prix de gros s'applique automatiquement
   prix_gros?: number | null; // Prix unitaire de gros
+  prix_075?: number | null; // Prix total fixé (optionnel) pour exactement 0,75 unité
+  prix_05?: number | null; // Prix total fixé (optionnel) pour exactement 0,5 unité
+  prix_025?: number | null; // Prix total fixé (optionnel) pour exactement 0,25 unité
   categorie?: string; // Correction 5: catégorie article
   is_exemple?: boolean; // Marqueur pour produits de démonstration
   status?: 'active' | 'deleted' | string;

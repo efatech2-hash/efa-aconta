@@ -128,6 +128,9 @@ export const NouvelArrivageModal: React.FC<NouvelArrivageModalProps> = ({
           seuil_alerte: updatedProduct.seuil_alerte ?? 5,
           seuil_gros: updatedProduct.seuil_gros ?? null,
           prix_gros: updatedProduct.prix_gros ?? null,
+          prix_075: updatedProduct.prix_075 ?? null,
+          prix_05: updatedProduct.prix_05 ?? null,
+          prix_025: updatedProduct.prix_025 ?? null,
           photo_url: updatedProduct.photo_url || '',
         };
 

@@ -13,13 +13,23 @@ import {
   BellRing,
   Lock,
   SlidersHorizontal,
+  Calculator,
 } from 'lucide-react';
 import type { Patron, Produit } from '../lib/types';
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
 import { speakFrench } from '../lib/speech';
 import { logAction } from '../lib/historique';
-import { formatQtyFr, formatMontantExactFr, parseDecimalInput, round2 } from '../lib/accord';
+import { logAuditEvent } from '../lib/auditLogs';
+import {
+  formatQtyFr,
+  formatMontantExactFr,
+  parseDecimalInput,
+  round2,
+  normalizeOptionalPositivePrice,
+  buildFractionPriceAuditChanges,
+} from '../lib/accord';
+import { PrixCalculatriceModal } from './PrixCalculatriceModal';
 import { canAddArticle, getArticleLimitInfo, checkCanAddProduct, getLimites, getTotalProductsCountByPatron } from '../lib/checkLimits';
 import { getMainStoreId } from '../lib/mesBoutiques';
 import { checkProductQuota, uploadProductImage } from '../lib/productStorage';
@@ -58,7 +68,11 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
   const [seuilAlerte, setSeuilAlerte] = useState<number>(5); // Correction 2: seuil alerte par défaut 5
   const [seuilGros, setSeuilGros] = useState('');
   const [prixGros, setPrixGros] = useState('');
+  const [prix075, setPrix075] = useState('');
+  const [prix05, setPrix05] = useState('');
+  const [prix025, setPrix025] = useState('');
   const [showAdvancedModal, setShowAdvancedModal] = useState(false);
+  const [showCalcModal, setShowCalcModal] = useState(false);
   const [photoUrl, setPhotoUrl] = useState<string>(
     'https://images.unsplash.com/photo-1578587018452-892bacefd3f2?auto=format&fit=crop&w=600&q=80'
   );
@@ -248,6 +262,9 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
     const parsedSeuilGros = seuilGros.trim() ? parseDecimalInput(seuilGros) : NaN;
     const parsedPrixGros = prixGros.trim() ? parseDecimalInput(prixGros) : NaN;
     const validWholesale = !isNaN(parsedSeuilGros) && parsedSeuilGros > 0 && !isNaN(parsedPrixGros) && parsedPrixGros > 0;
+    const prix075Val = normalizeOptionalPositivePrice(prix075);
+    const prix05Val = normalizeOptionalPositivePrice(prix05);
+    const prix025Val = normalizeOptionalPositivePrice(prix025);
 
     const newProduit: Produit = {
       id: prodId,
@@ -262,6 +279,9 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       seuil_alerte: seuilAlerte,
       seuil_gros: validWholesale ? round2(parsedSeuilGros) : null,
       prix_gros: validWholesale ? round2(parsedPrixGros) : null,
+      prix_075: prix075Val,
+      prix_05: prix05Val,
+      prix_025: prix025Val,
       created_at: new Date().toISOString(),
     };
 
@@ -281,6 +301,9 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
             seuil_alerte: newProduit.seuil_alerte,
             seuil_gros: newProduit.seuil_gros,
             prix_gros: newProduit.prix_gros,
+            prix_075: newProduit.prix_075,
+            prix_05: newProduit.prix_05,
+            prix_025: newProduit.prix_025,
             photo_url: finalPhotoUrl,
             created_at: newProduit.created_at,
           },
@@ -311,6 +334,22 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
         montant: newProduit.stock_qte * newProduit.prix_vente,
       }).catch(console.error);
 
+      const fractionAuditNew = buildFractionPriceAuditChanges(
+        { prix_075: null, prix_05: null, prix_025: null },
+        { prix_075: prix075Val, prix_05: prix05Val, prix_025: prix025Val }
+      );
+      for (const changeMsg of fractionAuditNew) {
+        logAuditEvent({
+          boutique_id: patron.id,
+          patron_id: mainStoreId || patron.id,
+          employe_id: null,
+          employe_nom: patron.nom,
+          employe_role: 'patron',
+          action: 'prix_fraction_modifie',
+          details: `${newProduit.nom} — ${changeMsg}`,
+        });
+      }
+
       speakFrench(`Produit ${newProduit.nom} ajouté avec succès au stock !`);
       setFeedback(`Produit "${newProduit.nom}" ajouté avec succès !`);
 
@@ -323,6 +362,9 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       setSeuilAlerte(5);
       setSeuilGros('');
       setPrixGros('');
+      setPrix075('');
+      setPrix05('');
+      setPrix025('');
 
       setTimeout(() => {
         onProductAdded();
@@ -517,8 +559,8 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
           )}
         </div>
 
-        {/* Prix achat & Prix vente */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {/* Prix achat, Calculatrice discrète & Prix vente */}
+        <div className="space-y-3">
           <div>
             <label className="block text-sm font-black text-gray-800 mb-1">
               Prix d'achat (F CFA) :
@@ -531,6 +573,17 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
               onChange={(e) => setPrixAchat(e.target.value)}
               className="w-full text-2xl font-black p-4 rounded-2xl border-2 border-gray-300 focus:border-[#E17055] focus:outline-none bg-gray-50 text-gray-900"
             />
+          </div>
+
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => setShowCalcModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0984E3] border border-blue-200 text-xs font-black transition cursor-pointer"
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>🧮 Calculatrice de prix</span>
+            </button>
           </div>
 
           <div>
@@ -654,14 +707,14 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
         </button>
       </form>
 
-      {/* MINI MODAL AVANCÉ : PRIX DE GROS OPTIONNEL */}
+      {/* MINI MODAL AVANCÉ : PRIX DE GROS + PRIX PAR FRACTION OPTIONNELS */}
       {showAdvancedModal && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl border-2 border-[#6C5CE7] space-y-4">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in overflow-y-auto">
+          <div className="w-full max-w-sm bg-white rounded-3xl p-5 sm:p-6 shadow-2xl border-2 border-[#6C5CE7] space-y-4 my-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-2">
               <h4 className="text-lg font-black text-gray-900 flex items-center gap-2">
                 <SlidersHorizontal className="w-5 h-5 text-[#6C5CE7]" />
-                <span>Options avancées (Gros)</span>
+                <span>Options avancées</span>
               </h4>
               <button
                 type="button"
@@ -672,7 +725,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
               </button>
             </div>
             <p className="text-xs font-bold text-gray-500">
-              Facultatif : laissez vide si ce produit n'a pas de prix de gros.
+              Facultatif : laissez vide si ce produit n'a pas de prix de gros ni de prix par fraction.
             </p>
             <div className="space-y-3">
               <div>
@@ -701,6 +754,51 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
                   className="w-full text-lg font-black p-3 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
                 />
               </div>
+
+              <div className="pt-3 border-t border-gray-200 space-y-2.5">
+                <p className="text-xs font-black text-[#6C5CE7]">
+                  Prix par fraction (optionnel, prix total exact) :
+                </p>
+                <div>
+                  <label className="block text-xs font-black text-gray-700 mb-1">
+                    Prix pour 0,75 (Trois quarts)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex : 8000"
+                    value={prix075}
+                    onChange={(e) => setPrix075(e.target.value.replace(/[^0-9.,]/g, ''))}
+                    className="w-full text-base font-black p-2.5 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-black text-gray-700 mb-1">
+                    Prix pour 0,5 (Demi)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex : 5500"
+                    value={prix05}
+                    onChange={(e) => setPrix05(e.target.value.replace(/[^0-9.,]/g, ''))}
+                    className="w-full text-base font-black p-2.5 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-black text-gray-700 mb-1">
+                    Prix pour 0,25 (Quart)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex : 3000"
+                    value={prix025}
+                    onChange={(e) => setPrix025(e.target.value.replace(/[^0-9.,]/g, ''))}
+                    className="w-full text-base font-black p-2.5 rounded-2xl border-2 border-gray-300 focus:border-[#6C5CE7] focus:outline-none bg-gray-50 text-gray-900"
+                  />
+                </div>
+              </div>
             </div>
             <div className="flex gap-2 pt-2">
               <button
@@ -708,6 +806,9 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
                 onClick={() => {
                   setSeuilGros('');
                   setPrixGros('');
+                  setPrix075('');
+                  setPrix05('');
+                  setPrix025('');
                 }}
                 className="px-4 py-2.5 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs"
               >
@@ -723,6 +824,18 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {showCalcModal && (
+        <PrixCalculatriceModal
+          initialPrixAchat={prixAchat}
+          onClose={() => setShowCalcModal(false)}
+          onApply={({ coutTotalReel, prixVenteConseille }) => {
+            setPrixAchat(String(coutTotalReel));
+            if (prixVenteConseille > 0) setPrixVente(String(prixVenteConseille));
+            setShowCalcModal(false);
+          }}
+        />
       )}
     </div>
   );

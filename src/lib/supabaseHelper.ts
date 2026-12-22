@@ -444,6 +444,9 @@ export async function upsertProduitSafely(
       seuil_alerte: Number(payload.seuil_alerte) ?? 5,
       seuil_gros: payload.seuil_gros ?? null,
       prix_gros: payload.prix_gros ?? null,
+      prix_075: payload.prix_075 ?? null,
+      prix_05: payload.prix_05 ?? null,
+      prix_025: payload.prix_025 ?? null,
       photo_url: payload.photo_url || '',
       created_at: payload.created_at || new Date().toISOString(),
     });
