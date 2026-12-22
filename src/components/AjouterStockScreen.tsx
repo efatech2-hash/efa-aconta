@@ -829,6 +829,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       {showCalcModal && (
         <PrixCalculatriceModal
           initialPrixAchat={prixAchat}
+          boutiqueId={patron.id}
           onClose={() => setShowCalcModal(false)}
           onApply={({ coutTotalReel, prixVenteConseille }) => {
             setPrixAchat(String(coutTotalReel));

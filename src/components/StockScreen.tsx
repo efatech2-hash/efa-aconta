@@ -1699,6 +1699,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       {calcModalMode && (
         <PrixCalculatriceModal
           initialPrixAchat={calcModalMode === 'edit' ? editPrixAchat : newPrixAchat}
+          boutiqueId={patron.id}
           onClose={() => setCalcModalMode(null)}
           onApply={({ coutTotalReel, prixVenteConseille }) => {
             if (calcModalMode === 'edit') {
