@@ -20,12 +20,14 @@ import {
   Copy,
   Check,
   MessageCircle,
+  BookOpen,
 } from 'lucide-react';
 import type { Patron, CurrentUser } from '../lib/types';
 import { getAccord, getEmployeRoleLabel, isCaissierRole, isGerantRole } from '../lib/accord';
 import { getRemainingTrialDays, isSubscriptionExpired, hasAccess } from '../lib/checkLimits';
 import { isProActive } from '../lib/mesBoutiques';
 import { PointageButton } from './PointageButton';
+import { GuideModal } from './GuideModal';
 
 interface HomeScreenProps {
   patron: Patron;
@@ -65,6 +67,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     'EFA-ACONTA';
   const referralLink = `https://efa-aconta.vercel.app?ref=${referralCode}`;
   const [copiedLink, setCopiedLink] = React.useState(false);
+  const [showGuideModal, setShowGuideModal] = React.useState(false);
 
   const handleCopyLink = () => {
     if (navigator?.clipboard) {
@@ -86,13 +89,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       {/* MODIF 3: TCA DASHBOARD - OR JAUNE ANIMÉ STYLÉ + ICÔNE ✨ CLIGNOTANTE */}
       <div className="gold-tca-card rounded-3xl p-6 text-[#1E3A8A] shadow-2xl relative overflow-hidden ring-2 ring-amber-300 ring-offset-2">
         <div className="relative z-10">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 mb-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap w-full sm:w-auto">
-              <div className="flex items-center gap-2 flex-wrap">
-                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-400/40 border border-amber-600/30 text-xs font-black uppercase tracking-wider text-[#1E3A8A] w-fit">
-                  <Sparkles className="w-4 h-4 text-[#1E3A8A] animate-spin" style={{ animationDuration: '4s' }} />
-                  <span>{patron.nom_boutique || 'Ma Boutique'}</span>
-                  <Sparkles className="w-3.5 h-3.5 text-amber-900 animate-pulse" />
+          <div className="flex flex-col gap-2.5 mb-2.5">
+            <div className="flex items-start justify-between gap-2 w-full">
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-400/40 border border-amber-600/30 text-xs font-black uppercase tracking-wider text-[#1E3A8A] max-w-full">
+                  <Sparkles className="w-4 h-4 text-[#1E3A8A] shrink-0 animate-spin" style={{ animationDuration: '4s' }} />
+                  <span className="truncate">{patron.nom_boutique || 'Ma Boutique'}</span>
+                  <Sparkles className="w-3.5 h-3.5 text-amber-900 shrink-0 animate-pulse" />
                 </div>
                 {isSubOfPro && (
                   <span className="px-3 py-1 rounded-full bg-slate-900 text-amber-300 border border-amber-400/50 text-[11px] font-black uppercase shadow-xs">
@@ -100,41 +103,53 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   </span>
                 )}
               </div>
+
+              {/* Bouton discret Guide d'utilisation (accessible Gratuit, Populaire, Pro, Patron & Employés) */}
+              <button
+                type="button"
+                onClick={() => setShowGuideModal(true)}
+                className="inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-2.5 py-1.5 rounded-2xl bg-white/80 hover:bg-white active:scale-95 text-[#1E3A8A] border border-amber-600/35 shadow-sm transition cursor-pointer touch-manipulation shrink-0"
+                title="Ouvrir le Guide d'utilisation EFA Aconta"
+                aria-label="Guide"
+              >
+                <BookOpen className="w-4 h-4 text-[#1E3A8A] shrink-0" />
+                <span className="text-[10px] sm:text-xs font-black leading-none tracking-wide">
+                  Guide
+                </span>
+              </button>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap sm:justify-end">
-              {/* Scope = role='patron' UNIQUEMENT & Boutique Principale */}
-              {isPatron && !isSubStore && (
-                <div className="flex flex-wrap items-center gap-2">
-                  {onOpenMonAbonnementModal && (
-                    <button
-                      type="button"
-                      onClick={onOpenMonAbonnementModal}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 active:scale-95 text-amber-300 text-[11px] sm:text-xs font-black tracking-wide shadow-md border border-amber-400 transition cursor-pointer touch-manipulation group"
-                      title="Mon Abonnement / Forfait Actif"
-                    >
-                      <Crown className="w-3.5 h-3.5 text-amber-400 fill-amber-400 group-hover:scale-110 transition-transform" />
-                      <span>Mon Abonnement</span>
-                    </button>
-                  )}
+            {/* Scope = role='patron' UNIQUEMENT & Boutique Principale */}
+            {isPatron && !isSubStore && (
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenMonAbonnementModal && (
                   <button
                     type="button"
-                    onClick={() => {
-                      if (typeof window !== 'undefined') {
-                        window.history.pushState({}, '', '/ambassadrice');
-                      }
-                      onNavigate('ambassadrice');
-                    }}
-                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-red-600 hover:bg-red-700 active:scale-95 text-white text-[11px] sm:text-xs font-black tracking-wide shadow-md shadow-red-600/30 border border-red-500 transition cursor-pointer w-fit self-start sm:self-auto touch-manipulation group"
-                    title="Gagner 12 mois gratuits - Clique pour savoir plus"
+                    onClick={onOpenMonAbonnementModal}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 active:scale-95 text-amber-300 text-[11px] sm:text-xs font-black tracking-wide shadow-md border border-amber-400 transition cursor-pointer touch-manipulation group"
+                    title="Mon Abonnement / Forfait Actif"
                   >
-                    <Gift className="w-3.5 h-3.5 text-white shrink-0 animate-bounce" />
-                    <span>Gagner 12 mois gratuits</span>
-                    <ChevronRight className="w-3.5 h-3.5 text-white/90 group-hover:translate-x-0.5 transition-transform" />
+                    <Crown className="w-3.5 h-3.5 text-amber-400 fill-amber-400 group-hover:scale-110 transition-transform" />
+                    <span>Mon Abonnement</span>
                   </button>
-                </div>
-              )}
-            </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof window !== 'undefined') {
+                      window.history.pushState({}, '', '/ambassadrice');
+                    }
+                    onNavigate('ambassadrice');
+                  }}
+                  className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-red-600 hover:bg-red-700 active:scale-95 text-white text-[11px] sm:text-xs font-black tracking-wide shadow-md shadow-red-600/30 border border-red-500 transition cursor-pointer w-fit self-start sm:self-auto touch-manipulation group"
+                  title="Gagner 12 mois gratuits - Clique pour savoir plus"
+                >
+                  <Gift className="w-3.5 h-3.5 text-white shrink-0 animate-bounce" />
+                  <span>Gagner 12 mois gratuits</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-white/90 group-hover:translate-x-0.5 transition-transform" />
+                </button>
+              </div>
+            )}
           </div>
 
           <h2 className="text-2xl sm:text-3xl font-black text-[#1E3A8A] tracking-tight">
@@ -834,6 +849,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <span>Donnez mon avis</span>
         </a>
       </footer>
+
+      <GuideModal isOpen={showGuideModal} onClose={() => setShowGuideModal(false)} />
     </div>
   );
 };

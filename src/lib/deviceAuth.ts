@@ -46,8 +46,8 @@ export const DEVICE_LIMITS: Record<string, number> = {
   essai: 1,
   trial: 1,
   free: 1,
-  populaire: 3,
-  pro: 5,
+  populaire: 5,
+  pro: 10,
 };
 
 /**
@@ -872,7 +872,12 @@ export async function loginBoutique({
         return {
           success: false,
           limitReached: true,
-          error: `Limite atteinte : Plan ${planKey === 'essai' ? 'Essai' : planKey} = ${maxAllowed} appareil(s).`,
+          error:
+            planKey === 'populaire'
+              ? `Tu as atteint la limite de 5 appareils connectés de l'abonnement Populaire.`
+              : planKey === 'pro'
+              ? `Tu as atteint la limite de 10 appareils connectés de l'abonnement Pro.`
+              : `Limite atteinte : Essai gratuit = ${maxAllowed} appareil.`,
           limitDetails: {
             plan: planKey,
             activeCount: activeDevices.length,

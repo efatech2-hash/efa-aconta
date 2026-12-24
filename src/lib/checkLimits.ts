@@ -19,17 +19,17 @@ export interface PlanLimits {
 export interface OfficialPlanLimites {
   plan: 'essai' | 'populaire' | 'pro';
   name: string;
-  maxArticles: number; // 7, 100, 300
-  maxVendeurs: number; // 1, 3, 10
-  maxAppareils: number; // 1, 3, 5
+  maxArticles: number; // 7, 150, 600
+  maxVendeurs: number; // 1, 7, 15
+  maxAppareils: number; // 1, 5, 10
   maxBoutiques: number; // 1, 1, 3
 }
 
 /**
  * PLANS OFFICIELS EFA ACONTA - fonction unique getLimites(plan)
  * - ESSAI = 7 articles max, 1 vendeur max, 21 jours depuis date_inscription du patron, 1 boutique, pas de multi-boutique
- * - POPULAIRE 16500 = 100 articles max, 3 vendeurs max, 3 appareils max, 1 boutique
- * - PRO 90000 (ou 50000) = 300 articles max, 10 vendeurs max, 5 appareils max, 3 boutiques max
+ * - POPULAIRE 16500 = 150 articles max, 7 vendeurs max, 5 appareils max, 1 boutique
+ * - PRO 90000 (ou 50000 / 25000) = 600 articles max, 15 vendeurs max, 10 appareils max, 3 boutiques max
  */
 export function getLimites(plan?: string | null): OfficialPlanLimites {
   const p = (plan || '').toLowerCase().trim();
@@ -37,9 +37,9 @@ export function getLimites(plan?: string | null): OfficialPlanLimites {
     return {
       plan: 'populaire',
       name: 'Offre Populaire (16 500 F/1 an)',
-      maxArticles: 100,
-      maxVendeurs: 3,
-      maxAppareils: 3,
+      maxArticles: 150,
+      maxVendeurs: 7,
+      maxAppareils: 5,
       maxBoutiques: 1,
     };
   }
@@ -54,9 +54,9 @@ export function getLimites(plan?: string | null): OfficialPlanLimites {
     return {
       plan: 'pro',
       name: 'Boutique Pro (90 000 F/1 an)',
-      maxArticles: 300,
-      maxVendeurs: 10,
-      maxAppareils: 5,
+      maxArticles: 600,
+      maxVendeurs: 15,
+      maxAppareils: 10,
       maxBoutiques: 3,
     };
   }
@@ -96,9 +96,9 @@ export const PLAN_CONFIGS: Record<SubscriptionStatus, PlanLimits> = {
   },
   populaire: {
     name: 'Offre Populaire (1 500 F/mois - 16 500 F/an)',
-    maxArticles: 100,
-    maxEmployes: 3,
-    maxAppareils: 3,
+    maxArticles: 150,
+    maxEmployes: 7,
+    maxAppareils: 5,
     maxBoutiques: 1,
     hasVocal: false, // BLOQUÉ en Populaire (Réservé Boutique Pro)
     hasOfficialInvoice: false, // BLOQUÉ en Populaire (Réservé Boutique Pro)
@@ -107,9 +107,9 @@ export const PLAN_CONFIGS: Record<SubscriptionStatus, PlanLimits> = {
   },
   pro: {
     name: 'Boutique Pro (50 000 F/6 mois - 90 000 F/an)',
-    maxArticles: 300,
-    maxEmployes: 10,
-    maxAppareils: 5,
+    maxArticles: 600,
+    maxEmployes: 15,
+    maxAppareils: 10,
     maxBoutiques: 3,
     hasVocal: true, // DÉBLOQUÉ en Boutique Pro
     hasOfficialInvoice: true, // DÉBLOQUÉ en Boutique Pro
@@ -443,7 +443,13 @@ export async function checkCanAddProduct(patron: Patron): Promise<{
 
   let message: string | undefined;
   if (!allowed) {
-    message = `Limite de produits atteinte pour votre abonnement (${limites.maxArticles}/${limites.maxArticles}). Supprimez un produit ou passez à un plan supérieur.`;
+    if (plan === 'populaire') {
+      message = `Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles.`;
+    } else if (plan === 'pro') {
+      message = `Tu as atteint la limite de 600 articles de l'abonnement Pro.`;
+    } else {
+      message = `Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.`;
+    }
   }
 
   return {
@@ -472,7 +478,13 @@ export async function checkCanAddEmploye(patron: Patron): Promise<{
 
   let message: string | undefined;
   if (!allowed) {
-    message = `Limite d'employés atteinte (${limites.maxVendeurs}/${limites.maxVendeurs})`;
+    if (plan === 'populaire') {
+      message = `Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire.`;
+    } else if (plan === 'pro') {
+      message = `Tu as atteint la limite de 15 vendeurs de l'abonnement Pro.`;
+    } else {
+      message = `1 vendeur max en essai gratuit. Passez à Populaire (7 vendeurs) ou Boutique Pro (15 vendeurs).`;
+    }
   }
 
   return {
@@ -601,8 +613,10 @@ export function getArticleLimitInfo(patron: Patron | null | undefined, currentCo
     message: allowed
       ? `${remaining} articles restants (quota : ${currentCount}/${max})`
       : (isTrial
-        ? `Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 100 articles`
-        : `Limite de ${max} articles atteinte pour votre forfait actuel.`),
+        ? `Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.`
+        : limites.plan === 'populaire'
+        ? `Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles.`
+        : `Tu as atteint la limite de 600 articles de l'abonnement Pro.`),
   };
 }
 
@@ -642,8 +656,10 @@ export function getVendeurLimitInfo(patron: Patron | null | undefined, currentCo
     message: allowed
       ? `${remaining} vendeurs restants (quota : ${currentCount}/${max})`
       : (isTrial
-        ? `1 vendeur max en essai gratuit. Passez à Populaire (3 vendeurs) ou Boutique Pro (10 vendeurs).`
-        : `Limite de ${max} vendeurs atteinte pour votre forfait actuel.`),
+        ? `1 vendeur max en essai gratuit. Passez à Populaire (7 vendeurs) ou Boutique Pro (15 vendeurs).`
+        : limites.plan === 'populaire'
+        ? `Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire.`
+        : `Tu as atteint la limite de 15 vendeurs de l'abonnement Pro.`),
   };
 }
 
@@ -658,13 +674,13 @@ export function canAddAppareil(patron: Patron | null | undefined, currentCount: 
   const status: SubscriptionStatus = isPro ? 'pro' : (patron.subscription_status || 'trial');
   const limits: Record<SubscriptionStatus, number> = {
     free: 1,
-    populaire: 3,
-    pro: 5,
+    populaire: 5,
+    pro: 10,
     trial: 1, // Strict: 1 appareil max en essai gratuit
     expired: 0,
   };
 
-  const max = limits[status] ?? (isPro ? 5 : 1);
+  const max = limits[status] ?? (isPro ? 10 : 1);
   return currentCount < max;
 }
 
@@ -770,7 +786,7 @@ export async function registerCurrentDevice(patronId: string): Promise<{ success
     return { success: true, currentCount: existingDevices.length + 1, maxAllowed };
   } catch (err) {
     console.warn('Erreur registerCurrentDevice:', err);
-    return { success: true, currentCount: 1, maxAllowed: 3 };
+    return { success: true, currentCount: 1, maxAllowed: 5 };
   }
 }
 

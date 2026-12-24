@@ -5,8 +5,8 @@
  * Bucket unique : 'efa-photos'
  * Quotas :
  * - gratuit: 7 produits
- * - payant: 100 produits
- * - pro: 300 produits
+ * - payant: 150 produits
+ * - pro: 600 produits
  */
 
 import { supabase } from './supabase';
@@ -26,8 +26,8 @@ export const PROFILE_PHOTOS_BUCKET = 'efa-photos';
 
 export const PLAN_LIMITS: Record<ProductPlan, number> = {
   gratuit: 7,
-  payant: 100,
-  pro: 300,
+  payant: 150,
+  pro: 600,
 };
 
 export interface QuotaCheckResult {

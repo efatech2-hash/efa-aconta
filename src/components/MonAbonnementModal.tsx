@@ -34,22 +34,22 @@ export const MonAbonnementModal: React.FC<MonAbonnementModalProps> = ({
     badgeLabel = 'POPULAIRE (16.500F)';
     badgeColor = 'bg-yellow-100 text-amber-950 border-amber-400 font-black';
     totalPeriodDays = 365;
-    avantagesText = '100 articles max, 3 vendeurs max, 3 appareils max, 1 boutique';
+    avantagesText = '150 articles max, 7 vendeurs max, 5 appareils max, 1 boutique';
   } else if (rawForfait.includes('ANNUEL') || rawForfait.includes('90') || rawForfait === 'PRO' || (rawForfait.includes('1') && rawForfait.includes('AN'))) {
     badgeLabel = 'PRO 1 AN (90.000F)';
     badgeColor = 'bg-blue-100 text-blue-900 border-blue-400 font-black';
     totalPeriodDays = 365;
-    avantagesText = '300 articles max, 10 vendeurs max, 5 appareils max, 3 boutiques max';
+    avantagesText = '600 articles max, 15 vendeurs max, 10 appareils max, 3 boutiques max';
   } else if (rawForfait.includes('6') || rawForfait.includes('50') || rawForfait.includes('PRO_6MOIS')) {
     badgeLabel = 'PRO 6 MOIS (50.000F)';
     badgeColor = 'bg-purple-100 text-purple-900 border-purple-400 font-black';
     totalPeriodDays = 180;
-    avantagesText = '300 articles max, 10 vendeurs max, 5 appareils max, 3 boutiques max';
+    avantagesText = '600 articles max, 15 vendeurs max, 10 appareils max, 3 boutiques max';
   } else if (rawForfait.includes('PROLONGE')) {
     badgeLabel = 'POPULAIRE (+30J)';
     badgeColor = 'bg-amber-100 text-amber-900 border-amber-300 font-black';
     totalPeriodDays = 30;
-    avantagesText = '100 articles max, 3 vendeurs max, 3 appareils max, 1 boutique';
+    avantagesText = '150 articles max, 7 vendeurs max, 5 appareils max, 1 boutique';
   } else {
     isTrialPlan = true;
     badgeLabel = 'ESSAI (21 JOURS)';

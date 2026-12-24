@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Smartphone, AlertTriangle, ArrowRight, X, MessageCircle, Crown, Shield } from 'lucide-react';
 import type { EfaDeviceRecord } from '../lib/deviceAuth';
+import { fetchPublicTarifs, formatTarifFcfa, getCachedTarifs, type SubscriptionTarifs } from '../lib/tarifs';
 
 interface DeviceLimitModalProps {
   isOpen: boolean;
@@ -23,6 +24,13 @@ export const DeviceLimitModal: React.FC<DeviceLimitModalProps> = ({
   onUpgrade,
   onDisconnectDevice,
 }) => {
+  const [tarifs, setTarifs] = useState<SubscriptionTarifs>(() => getCachedTarifs());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetchPublicTarifs().then(setTarifs);
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const planLabel = plan === 'pro' ? 'Boutique Pro' : plan === 'populaire' ? 'Populaire' : 'Essai';
@@ -66,8 +74,11 @@ export const DeviceLimitModal: React.FC<DeviceLimitModalProps> = ({
             </span>
           </div>
           <p className="text-xs sm:text-sm font-semibold text-amber-900/90 leading-relaxed">
-            Votre boutique utilise déjà {activeCount} appareil{activeCount > 1 ? 's' : ''} sur les {maxAllowed} autorisé{maxAllowed > 1 ? 's' : ''}.
-            Pour connecter ce nouveau téléphone ou tablette, passez à l'offre supérieure.
+            {plan === 'populaire'
+              ? `Tu as atteint la limite de 5 appareils connectés de l'abonnement Populaire.`
+              : plan === 'pro'
+              ? `Tu as atteint la limite de 10 appareils connectés de l'abonnement Pro.`
+              : `Votre boutique utilise déjà ${activeCount} appareil${activeCount > 1 ? 's' : ''} sur les ${maxAllowed} autorisé${maxAllowed > 1 ? 's' : ''}. Pour connecter ce nouveau téléphone ou tablette, passez à l'offre supérieure.`}
           </p>
         </div>
 
@@ -85,9 +96,9 @@ export const DeviceLimitModal: React.FC<DeviceLimitModalProps> = ({
                 </div>
                 <h5 className="font-black text-base text-blue-950">Forfait Populaire</h5>
                 <p className="text-xs font-bold text-blue-800">
-                  📱 Jusqu'à <strong>3 appareils</strong> connectés • 3 vendeurs
+                  📱 Jusqu'à <strong>5 appareils</strong> connectés • 7 vendeurs
                 </p>
-                <div className="text-xs font-black text-[#0A53FF] mt-0.5">1 500 F CFA / mois</div>
+                <div className="text-xs font-black text-[#0A53FF] mt-0.5">{formatTarifFcfa(tarifs.populaire_mensuel)} CFA / mois</div>
               </div>
               {onUpgrade ? (
                 <button
@@ -107,13 +118,13 @@ export const DeviceLimitModal: React.FC<DeviceLimitModalProps> = ({
               <div>
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500 text-amber-950 text-[10px] font-black uppercase mb-1">
                   <Crown className="w-3 h-3" />
-                  <span>Illimité</span>
+                  <span>Premium</span>
                 </div>
                 <h5 className="font-black text-base text-amber-950">Boutique PRO</h5>
                 <p className="text-xs font-bold text-amber-900">
-                  📱 Jusqu'à <strong>5 appareils</strong> connectés • 10 vendeurs
+                  📱 Jusqu'à <strong>10 appareils</strong> connectés • 15 vendeurs
                 </p>
-                <div className="text-xs font-black text-amber-900 mt-0.5">4 999 F CFA / mois</div>
+                <div className="text-xs font-black text-amber-900 mt-0.5">{formatTarifFcfa(tarifs.pro_6mois)} CFA / 6 mois</div>
               </div>
               {onUpgrade ? (
                 <button

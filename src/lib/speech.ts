@@ -12,40 +12,83 @@ export function setVoiceEnabled(enabled: boolean): void {
   window.dispatchEvent(new CustomEvent('efa_voice_toggle', { detail: enabled }));
 }
 
+export function isSpeechSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window &&
+    typeof SpeechSynthesisUtterance !== 'undefined'
+  );
+}
+
+/**
+ * Nettoie un texte avant lecture vocale pour éviter la prononciation
+ * de symboles, étoiles, flèches ou emojis.
+ */
+export function sanitizeTextForSpeech(text: string): string {
+  return String(text || '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+    .replace(/[★☆•▪▸▹►➔→←↑↓↔⇒⇐*#_`~<>|[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function stopFrenchSpeech(): void {
+  if (!isSpeechSupported()) return;
+  try {
+    window.speechSynthesis.cancel();
+  } catch {
+    // Certains navigateurs mobiles peuvent refuser cancel() sans bloquer l'app
+  }
+}
+
 // Synthèse vocale en Français (fr-FR)
-export function speakFrench(text: string, onEnd?: () => void) {
-  // MODIF 3: Si la voix est coupée, annuler et sortir directement
-  if (!isVoiceEnabled()) {
+export function speakFrench(
+  text: string,
+  onEnd?: () => void,
+  options?: { ignoreMute?: boolean }
+) {
+  // MODIF 3: Si la voix est coupée (sauf lecture explicite déclenchée par l'utilisateur), annuler et sortir directement
+  if (!options?.ignoreMute && !isVoiceEnabled()) {
     if (onEnd) onEnd();
     return;
   }
 
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+  if (!isSpeechSupported()) {
     if (onEnd) onEnd();
     return;
   }
 
-  // Cancel prior speech
-  window.speechSynthesis.cancel();
-
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.lang = 'fr-FR';
-  utterance.rate = 0.95; // Légèrement posé pour clarté
-  utterance.pitch = 1.05; // Ton chaleureux
-
-  // Choix d'une voix française si disponible
-  const voices = window.speechSynthesis.getVoices();
-  const frVoice = voices.find((v) => v.lang.startsWith('fr') || v.lang.includes('FR'));
-  if (frVoice) {
-    utterance.voice = frVoice;
+  const cleanText = sanitizeTextForSpeech(text);
+  if (!cleanText) {
+    if (onEnd) onEnd();
+    return;
   }
 
-  if (onEnd) {
-    utterance.onend = () => onEnd();
-    utterance.onerror = () => onEnd();
-  }
+  try {
+    // Cancel prior speech
+    window.speechSynthesis.cancel();
 
-  window.speechSynthesis.speak(utterance);
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    utterance.lang = 'fr-FR';
+    utterance.rate = 0.95; // Légèrement posé pour clarté
+    utterance.pitch = 1.05; // Ton chaleureux
+
+    // Choix d'une voix française si disponible
+    const voices = window.speechSynthesis.getVoices();
+    const frVoice = voices.find((v) => v.lang.startsWith('fr') || v.lang.includes('FR'));
+    if (frVoice) {
+      utterance.voice = frVoice;
+    }
+
+    if (onEnd) {
+      utterance.onend = () => onEnd();
+      utterance.onerror = () => onEnd();
+    }
+
+    window.speechSynthesis.speak(utterance);
+  } catch {
+    if (onEnd) onEnd();
+  }
 }
 
 // Nettoyage et conversion des chiffres prononcés en lettres

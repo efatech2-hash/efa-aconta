@@ -281,10 +281,10 @@ export interface SubscriptionRecord {
   patron_id: string;
   plan: SubscriptionPlan;
   status: 'active' | 'trial' | 'expired' | 'canceled';
-  limit_articles: number; // 7, 50, 100, 300
-  limit_vendeurs: number; // 1, 2, 3, 10
-  limit_appareils: number; // 1, 2, 3, 5
-  limit_boutiques: number; // 1, 1, 1, 3
+  limit_articles: number; // 7, 150, 600
+  limit_vendeurs: number; // 1, 7, 15
+  limit_appareils: number; // 1, 5, 10
+  limit_boutiques: number; // 1, 1, 3
   features: SubscriptionFeatures;
   expires_at?: string;
   created_at: string;

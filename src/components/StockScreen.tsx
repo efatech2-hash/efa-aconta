@@ -969,7 +969,12 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             type="button"
             onClick={async () => {
               if (!canAddArticle(patron, currentTotalArticles)) {
-                const limitMsg = `Limite de produits atteinte pour votre abonnement (${maxArticlesPlan}/${maxArticlesPlan}). Supprimez un produit ou passez à un plan supérieur.`;
+                const limitMsg =
+                  currentLimites.plan === 'populaire'
+                    ? "Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles."
+                    : currentLimites.plan === 'pro'
+                    ? "Tu as atteint la limite de 600 articles de l'abonnement Pro."
+                    : "Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.";
                 const targetPlan = currentLimites.plan === 'essai' ? 'populaire' : 'pro';
                 alert(limitMsg);
                 if (onOpenSubscriptionModal) {
@@ -1011,7 +1016,12 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             type="button"
             onClick={() => {
               if (!canAddArticle(patron, currentTotalArticles)) {
-                const limitMsg = `Limite de produits atteinte pour votre abonnement (${maxArticlesPlan}/${maxArticlesPlan}). Supprimez un produit ou passez à un plan supérieur.`;
+                const limitMsg =
+                  currentLimites.plan === 'populaire'
+                    ? "Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles."
+                    : currentLimites.plan === 'pro'
+                    ? "Tu as atteint la limite de 600 articles de l'abonnement Pro."
+                    : "Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.";
                 alert(limitMsg);
                 if (onOpenSubscriptionModal) {
                   onOpenSubscriptionModal(currentLimites.plan === 'essai' ? 'populaire' : 'pro', limitMsg);

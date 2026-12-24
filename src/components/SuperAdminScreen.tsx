@@ -30,6 +30,8 @@ import {
   Copy,
   Printer,
   ShieldCheck,
+  Tag,
+  Save,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { db } from '../lib/db';
@@ -39,6 +41,17 @@ import {
   getReferralsListCentral,
   type CentralReferralRow,
 } from '../lib/ambassadeur';
+import {
+  DEFAULT_SUBSCRIPTION_TARIFS,
+  TARIF_FIELD_KEYS,
+  TARIF_FIELD_LABELS,
+  formatTarifFcfa,
+  sanitizeTarifsRow,
+  setCachedTarifs,
+  validateTarifsInput,
+  type SubscriptionTarifs,
+  type TarifFieldKey,
+} from '../lib/tarifs';
 
 export interface AdminBoutique {
   id: string;
@@ -247,6 +260,22 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
   const [disable2faCode, setDisable2faCode] = useState<string>('');
   const [isSubmitting2fa, setIsSubmitting2fa] = useState<boolean>(false);
 
+  // Paramètres > Tarifs des abonnements (Super Admin EFA uniquement)
+  const [tarifs, setTarifs] = useState<SubscriptionTarifs>({ ...DEFAULT_SUBSCRIPTION_TARIFS });
+  const [tarifsDraft, setTarifsDraft] = useState<Record<TarifFieldKey, string>>({
+    populaire_mensuel: String(DEFAULT_SUBSCRIPTION_TARIFS.populaire_mensuel),
+    populaire_annuel: String(DEFAULT_SUBSCRIPTION_TARIFS.populaire_annuel),
+    pro_3mois: String(DEFAULT_SUBSCRIPTION_TARIFS.pro_3mois),
+    pro_6mois: String(DEFAULT_SUBSCRIPTION_TARIFS.pro_6mois),
+    pro_1an: String(DEFAULT_SUBSCRIPTION_TARIFS.pro_1an),
+  });
+  const [isLoadingTarifs, setIsLoadingTarifs] = useState<boolean>(false);
+  const [isSavingTarifs, setIsSavingTarifs] = useState<boolean>(false);
+  const [tarifsFeedback, setTarifsFeedback] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
+
   // 2. Données Dashboard
   const [activeView, setActiveView] = useState<'boutiques' | 'referrals' | 'security'>('boutiques');
   const [boutiques, setBoutiques] = useState<AdminBoutique[]>([]);
@@ -383,11 +412,112 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
     }
   };
 
+  const syncTarifsDraft = (next: SubscriptionTarifs) => {
+    setTarifsDraft({
+      populaire_mensuel: String(next.populaire_mensuel),
+      populaire_annuel: String(next.populaire_annuel),
+      pro_3mois: String(next.pro_3mois),
+      pro_6mois: String(next.pro_6mois),
+      pro_1an: String(next.pro_1an),
+    });
+  };
+
+  const loadAdminTarifs = async () => {
+    setIsLoadingTarifs(true);
+    try {
+      const resp = await adminFetch('/api/admin/tarifs');
+      const raw = await resp.text();
+      const data = raw ? JSON.parse(raw) : null;
+      if (resp.ok && data?.tarifs) {
+        const clean = sanitizeTarifsRow(data.tarifs, DEFAULT_SUBSCRIPTION_TARIFS);
+        setTarifs(clean);
+        syncTarifsDraft(clean);
+        setCachedTarifs(clean);
+      }
+    } catch {
+      // Conserver les derniers tarifs valides affichés
+    } finally {
+      setIsLoadingTarifs(false);
+    }
+  };
+
+  const handleSaveAdminTarifs = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTarifsFeedback(null);
+
+    const validation = validateTarifsInput(tarifsDraft, tarifs);
+    if (!validation.valid) {
+      // Conserver les anciens tarifs pour tout champ vide/invalide (jamais 0 F ni NaN)
+      syncTarifsDraft(validation.tarifs);
+      setTarifsFeedback({
+        type: 'warning',
+        text: `${validation.warnings.join(' ')} Corrigez le montant puis enregistrez de nouveau.`,
+      });
+      return;
+    }
+
+    setIsSavingTarifs(true);
+    try {
+      const payload = {
+        populaire_mensuel: validation.tarifs.populaire_mensuel,
+        populaire_annuel: validation.tarifs.populaire_annuel,
+        pro_3mois: validation.tarifs.pro_3mois,
+        pro_6mois: validation.tarifs.pro_6mois,
+        pro_1an: validation.tarifs.pro_1an,
+      };
+      const resp = await adminFetch('/api/admin/tarifs', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const raw = await resp.text();
+      const data = raw ? JSON.parse(raw) : null;
+      if (!resp.ok || !data?.success) {
+        setTarifsFeedback({
+          type: 'error',
+          text: data?.error || 'Impossible de mettre à jour les tarifs pour le moment.',
+        });
+        showToast(data?.error || 'Erreur mise à jour des tarifs.', 'error');
+        return;
+      }
+
+      const saved = sanitizeTarifsRow(data.tarifs || payload, tarifs);
+      setTarifs(saved);
+      syncTarifsDraft(saved);
+      setCachedTarifs(saved);
+
+      const warningList = Array.isArray(data.warnings) && data.warnings.length > 0 ? data.warnings : [];
+      setTarifsFeedback({
+        type: warningList.length > 0 ? 'warning' : 'success',
+        text:
+          warningList.length > 0
+            ? `Tarifs mis à jour. ${warningList.join(' ')}`
+            : 'Tarifs mis à jour.',
+      });
+      showToast('Tarifs mis à jour.', 'success');
+    } catch {
+      setTarifsFeedback({
+        type: 'error',
+        text: 'Erreur de connexion lors de la mise à jour des tarifs.',
+      });
+      showToast('Erreur serveur lors de la mise à jour des tarifs.', 'error');
+    } finally {
+      setIsSavingTarifs(false);
+    }
+  };
+
   useEffect(() => {
     if (isAuthenticated) {
       load2faStatus();
+      loadAdminTarifs();
     }
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (isAuthenticated && activeView === 'security') {
+      loadAdminTarifs();
+    }
+  }, [isAuthenticated, activeView]);
 
   const handleStartSetup2fa = async () => {
     setIsSubmitting2fa(true);
@@ -2732,9 +2862,10 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
             </div>
           )}
 
-          {/* VUE 3 : PARAMÈTRES SUPER ADMIN > SÉCURITÉ (2FA GOOGLE AUTHENTICATOR) */}
+          {/* VUE 3 : PARAMÈTRES SUPER ADMIN > SÉCURITÉ (2FA + TARIFS ABONNEMENTS) */}
           {activeView === 'security' && (
-            <div className="max-w-2xl bg-white rounded-3xl border-2 border-slate-200 shadow-sm p-6 space-y-5">
+            <div className="max-w-2xl space-y-5">
+            <div className="bg-white rounded-3xl border-2 border-slate-200 shadow-sm p-6 space-y-5">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div className="w-11 h-11 rounded-2xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
@@ -2961,6 +3092,94 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
                   )}
                 </div>
               )}
+            </div>
+
+            {/* MODIFIER LES TARIFS DES ABONNEMENTS (SUPER ADMIN EFA UNIQUEMENT) */}
+            <form
+              onSubmit={handleSaveAdminTarifs}
+              className="bg-white rounded-3xl border-2 border-slate-200 shadow-sm p-6 space-y-5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-700 flex items-center justify-center shrink-0">
+                    <Tag className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-black text-slate-900">
+                      Modifier les tarifs des abonnements
+                    </h2>
+                    <p className="text-xs font-semibold text-slate-500">
+                      S&apos;applique aux nouveaux affichages sur la page d&apos;abonnement. Les abonnements déjà payés ne sont pas modifiés.
+                    </p>
+                  </div>
+                </div>
+                {isLoadingTarifs && (
+                  <span className="px-3 py-1 rounded-full text-xs font-black bg-slate-100 text-slate-500">
+                    Chargement...
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {TARIF_FIELD_KEYS.map((key) => (
+                  <div key={key} className="space-y-1.5">
+                    <label
+                      htmlFor={`admin-tarif-${key}`}
+                      className="block text-xs font-black text-slate-700"
+                    >
+                      {TARIF_FIELD_LABELS[key]} (FCFA)
+                    </label>
+                    <input
+                      id={`admin-tarif-${key}`}
+                      type="text"
+                      inputMode="numeric"
+                      value={tarifsDraft[key]}
+                      onChange={(e) => {
+                        setTarifsDraft((prev) => ({
+                          ...prev,
+                          [key]: e.target.value,
+                        }));
+                        if (tarifsFeedback) setTarifsFeedback(null);
+                      }}
+                      placeholder={String(DEFAULT_SUBSCRIPTION_TARIFS[key])}
+                      className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border-2 border-slate-200 focus:border-amber-500 focus:bg-white font-mono font-black text-sm text-slate-900 outline-none transition"
+                    />
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      Actuel : {formatTarifFcfa(tarifs[key], DEFAULT_SUBSCRIPTION_TARIFS[key])}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              {tarifsFeedback && (
+                <div
+                  role="status"
+                  className={`p-3 rounded-2xl text-xs font-bold border ${
+                    tarifsFeedback.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : tarifsFeedback.type === 'warning'
+                      ? 'bg-amber-50 border-amber-300 text-amber-900'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {tarifsFeedback.text}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <p className="text-[11px] font-semibold text-slate-400">
+                  Réservé strictement à l&apos;Admin EFA. Un champ vide ou égal à 0 conserve l&apos;ancien tarif.
+                </p>
+                <button
+                  type="submit"
+                  disabled={isSavingTarifs || isLoadingTarifs}
+                  className="px-5 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-amber-400 font-black text-xs flex items-center gap-2 cursor-pointer transition disabled:opacity-50"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{isSavingTarifs ? 'Enregistrement...' : 'Enregistrer les tarifs'}</span>
+                </button>
+              </div>
+            </form>
             </div>
           )}
       </main>

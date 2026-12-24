@@ -184,9 +184,9 @@ export const BACKEND_PLANS: Record<string, PlanConfig> = {
   },
   populaire: {
     name: 'Offre Populaire (1 500 F/mois)',
-    maxArticles: 100, // max 100 articles
-    maxEmployes: 3, // max 3 vendeurs PIN
-    maxAppareils: 3, // max 3 appareils connectés
+    maxArticles: 150, // max 150 articles
+    maxEmployes: 7, // max 7 vendeurs PIN
+    maxAppareils: 5, // max 5 appareils connectés
     maxBoutiques: 1, // max 1 boutique
     hasVocal: false, // BLOCK micro vocal actif
     hasOfficialInvoice: false, // Facture officielle PDF bloquée (réservée Pro)
@@ -205,10 +205,10 @@ export const BACKEND_PLANS: Record<string, PlanConfig> = {
     },
   },
   pro: {
-    name: 'Boutique Pro (4 999 F/mois)',
-    maxArticles: 300, // max 300 articles
-    maxEmployes: 10, // max 10 vendeurs PIN
-    maxAppareils: 5, // max 5 appareils connectés
+    name: 'Boutique Pro (50 000 F/6 mois - 90 000 F/an)',
+    maxArticles: 600, // max 600 articles
+    maxEmployes: 15, // max 15 vendeurs PIN
+    maxAppareils: 10, // max 10 appareils connectés
     maxBoutiques: 3, // max 3 boutiques distinctes
     hasVocal: true, // ALLOW Voix EFA + micro vocal
     hasOfficialInvoice: true, // ALLOW reçu + facture officielle PDF
@@ -333,9 +333,15 @@ export function checkSubscription(
 
         const currentCount = error ? (req.body?.current_count || 0) : (count || 0);
         if (currentCount >= config.maxArticles) {
+          const msg =
+            plan === 'populaire'
+              ? `Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles.`
+              : plan === 'pro'
+              ? `Tu as atteint la limite de 600 articles de l'abonnement Pro.`
+              : `Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.`;
           return res.status(403).json({
             error: 'LIMIT_ARTICLES_REACHED',
-            message: `Limite de ${config.maxArticles} articles atteinte pour le forfait ${config.name}. Passez à Pro pour ajouter jusqu'à 300 articles.`,
+            message: msg,
             plan,
             limit: config.maxArticles,
             current: currentCount,
@@ -351,9 +357,15 @@ export function checkSubscription(
 
         const currentCount = error ? (req.body?.current_count || 0) : (count || 0);
         if (currentCount >= config.maxEmployes) {
+          const msg =
+            plan === 'populaire'
+              ? `Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire.`
+              : plan === 'pro'
+              ? `Tu as atteint la limite de 15 vendeurs de l'abonnement Pro.`
+              : `1 vendeur max en essai gratuit. Passez à Populaire (7 vendeurs) ou Boutique Pro (15 vendeurs).`;
           return res.status(403).json({
             error: 'LIMIT_EMPLOYEES_REACHED',
-            message: `Limite de ${config.maxEmployes} vendeurs atteinte pour le forfait ${config.name}. Passez à Pro pour ajouter jusqu'à 10 vendeurs avec code PIN.`,
+            message: msg,
             plan,
             limit: config.maxEmployes,
             current: currentCount,
@@ -381,9 +393,15 @@ export function checkSubscription(
             activeDevicesMap.set(patronId, devices);
           }
           if (!devices.has(deviceId) && devices.size >= config.maxAppareils) {
+            const msg =
+              plan === 'populaire'
+                ? `Tu as atteint la limite de 5 appareils connectés de l'abonnement Populaire.`
+                : plan === 'pro'
+                ? `Tu as atteint la limite de 10 appareils connectés de l'abonnement Pro.`
+                : `Limite de ${config.maxAppareils} appareil atteinte en essai gratuit.`;
             return res.status(403).json({
               error: 'LIMIT_DEVICES_REACHED',
-              message: `Limite de ${config.maxAppareils} appareils connectés atteinte pour votre compte. Passez à Pro pour connecter jusqu'à 5 appareils.`,
+              message: msg,
               plan,
               limit: config.maxAppareils,
               current: devices.size,
@@ -437,12 +455,19 @@ app.post('/api/subscriptions/check', async (req: Request, res: Response) => {
       }
     } catch {}
     const isAllowed = plan !== 'expired' && realCount < config.maxArticles;
+    const msg = isAllowed
+      ? 'OK'
+      : plan === 'populaire'
+      ? `Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles.`
+      : plan === 'pro'
+      ? `Tu as atteint la limite de 600 articles de l'abonnement Pro.`
+      : `Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.`;
     return res.json({
       allowed: isAllowed,
       plan,
       limit: config.maxArticles,
       current: realCount,
-      message: isAllowed ? 'OK' : `Limite de ${config.maxArticles} articles atteinte. Passez à Pro pour 300 articles.`,
+      message: msg,
     });
   }
 
@@ -459,23 +484,37 @@ app.post('/api/subscriptions/check', async (req: Request, res: Response) => {
       }
     } catch {}
     const isAllowed = plan !== 'expired' && realCount < config.maxEmployes;
+    const msg = isAllowed
+      ? 'OK'
+      : plan === 'populaire'
+      ? `Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire.`
+      : plan === 'pro'
+      ? `Tu as atteint la limite de 15 vendeurs de l'abonnement Pro.`
+      : `1 vendeur max en essai gratuit. Passez à Populaire (7 vendeurs) ou Boutique Pro (15 vendeurs).`;
     return res.json({
       allowed: isAllowed,
       plan,
       limit: config.maxEmployes,
       current: realCount,
-      message: isAllowed ? 'OK' : `Limite de ${config.maxEmployes} vendeurs PIN atteinte. Passez à Pro pour 10 vendeurs.`,
+      message: msg,
     });
   }
 
   if (action === 'login_device') {
     const safeCount = Math.max(0, Number(current_count) || 0);
     const isAllowed = plan !== 'expired' && safeCount < config.maxAppareils;
+    const msg = isAllowed
+      ? 'OK'
+      : plan === 'populaire'
+      ? `Tu as atteint la limite de 5 appareils connectés de l'abonnement Populaire.`
+      : plan === 'pro'
+      ? `Tu as atteint la limite de 10 appareils connectés de l'abonnement Pro.`
+      : `Limite de ${config.maxAppareils} appareil atteinte en essai gratuit.`;
     return res.json({
       allowed: isAllowed,
       plan,
       limit: config.maxAppareils,
-      message: isAllowed ? 'OK' : `Limite de ${config.maxAppareils} appareils connectés atteinte.`,
+      message: msg,
     });
   }
 
@@ -890,6 +929,110 @@ app.post('/api/admin/logout', (req: Request, res: Response) => {
   const { token } = req.body || {};
   if (token) adminSessions.delete(token);
   return res.json({ success: true });
+});
+
+// Tarifs d'abonnement officiels (lecture publique, écriture Super Admin uniquement)
+const DEFAULT_SERVER_TARIFS = {
+  populaire_mensuel: 1500,
+  populaire_annuel: 16500,
+  pro_3mois: 25000,
+  pro_6mois: 50000,
+  pro_1an: 90000,
+};
+let memoryServerTarifs = { ...DEFAULT_SERVER_TARIFS, updated_at: new Date().toISOString() };
+
+function parsePositiveTarifInt(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const cleaned = String(raw).trim().replace(/\s+/g, '').replace(',', '.');
+  if (!cleaned || !/^\d+(\.\d+)?$/.test(cleaned)) return null;
+  const n = Math.round(Number(cleaned));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+app.get('/api/tarifs', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const { data, error } = await supabase
+      .from('subscription_tarifs')
+      .select('populaire_mensuel, populaire_annuel, pro_3mois, pro_6mois, pro_1an, updated_at')
+      .eq('id', 'default')
+      .maybeSingle();
+    if (!error && data) {
+      memoryServerTarifs = {
+        populaire_mensuel: parsePositiveTarifInt(data.populaire_mensuel) ?? memoryServerTarifs.populaire_mensuel,
+        populaire_annuel: parsePositiveTarifInt(data.populaire_annuel) ?? memoryServerTarifs.populaire_annuel,
+        pro_3mois: parsePositiveTarifInt(data.pro_3mois) ?? memoryServerTarifs.pro_3mois,
+        pro_6mois: parsePositiveTarifInt(data.pro_6mois) ?? memoryServerTarifs.pro_6mois,
+        pro_1an: parsePositiveTarifInt(data.pro_1an) ?? memoryServerTarifs.pro_1an,
+        updated_at: data.updated_at || memoryServerTarifs.updated_at,
+      };
+      return res.json({ success: true, tarifs: memoryServerTarifs, source: 'database' });
+    }
+  } catch {}
+  return res.json({ success: true, tarifs: memoryServerTarifs, source: 'memory' });
+});
+
+app.get('/api/admin/tarifs', requireAdminAuth, async (_req: Request, res: Response) => {
+  try {
+    const { data, error } = await supabase
+      .from('subscription_tarifs')
+      .select('populaire_mensuel, populaire_annuel, pro_3mois, pro_6mois, pro_1an, updated_at')
+      .eq('id', 'default')
+      .maybeSingle();
+    if (!error && data) {
+      return res.json({ success: true, tarifs: data });
+    }
+  } catch {}
+  return res.json({ success: true, tarifs: memoryServerTarifs });
+});
+
+app.put('/api/admin/tarifs', requireAdminAuth, async (req: Request, res: Response) => {
+  const body = req.body || {};
+  const keys = ['populaire_mensuel', 'populaire_annuel', 'pro_3mois', 'pro_6mois', 'pro_1an'] as const;
+  const nextTarifs: Record<string, any> = {
+    id: 'default',
+    updated_at: new Date().toISOString(),
+    updated_by: (process.env.SUPER_ADMIN_EMAIL || 'super_admin').trim().toLowerCase(),
+  };
+
+  for (const key of keys) {
+    const parsed = parsePositiveTarifInt(body[key]);
+    if (parsed === null) {
+      return res.status(400).json({
+        success: false,
+        error: `Tarif invalide pour "${key}". Veuillez saisir un montant positif.`,
+      });
+    }
+    nextTarifs[key] = parsed;
+  }
+
+  memoryServerTarifs = {
+    populaire_mensuel: nextTarifs.populaire_mensuel,
+    populaire_annuel: nextTarifs.populaire_annuel,
+    pro_3mois: nextTarifs.pro_3mois,
+    pro_6mois: nextTarifs.pro_6mois,
+    pro_1an: nextTarifs.pro_1an,
+    updated_at: nextTarifs.updated_at,
+  };
+
+  try {
+    const hasServiceRole = Boolean((process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim());
+    if (hasServiceRole) {
+      const { data, error } = await supabase
+        .from('subscription_tarifs')
+        .upsert(nextTarifs, { onConflict: 'id' })
+        .select('populaire_mensuel, populaire_annuel, pro_3mois, pro_6mois, pro_1an, updated_at')
+        .single();
+      if (!error && data) {
+        return res.json({ success: true, message: 'Tarifs mis à jour.', tarifs: data });
+      }
+      console.warn('[API Admin Tarifs] Persist fallback mémoire:', error?.message);
+    }
+  } catch (err: any) {
+    console.warn('[API Admin Tarifs] Erreur DB:', err?.message || err);
+  }
+
+  return res.json({ success: true, message: 'Tarifs mis à jour.', tarifs: memoryServerTarifs });
 });
 
 app.get('/api/admin/2fa', requireAdminAuth, async (_req: Request, res: Response) => {

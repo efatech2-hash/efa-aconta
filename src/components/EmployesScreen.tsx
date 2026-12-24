@@ -1289,18 +1289,18 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
           </h4>
           <p className="text-xs font-semibold text-gray-600 max-w-md mx-auto">
             {currentPlan === 'trial' || currentPlan === 'free'
-              ? 'En essai gratuit, vous avez droit à 1 vendeur max. Passez à Populaire (3 vendeurs) ou Boutique Pro (10 vendeurs).'
+              ? 'En essai gratuit, vous avez droit à 1 vendeur max. Passez à Populaire (7 vendeurs) ou Boutique Pro (15 vendeurs).'
               : currentPlan !== 'pro'
-              ? 'Passez à Boutique Pro pour débloquer jusqu\'à 10 vendeurs avec code PIN personnel.'
-              : 'Vous avez atteint le maximum de 10 vendeurs autorisés sur toutes vos boutiques réunies.'}
+              ? `Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire.`
+              : `Tu as atteint la limite de 15 vendeurs de l'abonnement Pro.`}
           </p>
           {currentPlan !== 'pro' && onOpenSubscriptionModal && (
             <button
               type="button"
-              onClick={() => onOpenSubscriptionModal('populaire', `Limite d'employés atteinte (${maxAllowedEmployes}/${maxAllowedEmployes})`)}
+              onClick={() => onOpenSubscriptionModal(currentPlan === 'populaire' ? 'pro' : 'populaire', `Limite d'employés atteinte (${maxAllowedEmployes}/${maxAllowedEmployes})`)}
               className="px-5 py-2.5 rounded-2xl bg-[#6C5CE7] hover:bg-[#5848c7] active:scale-95 text-white font-black text-xs sm:text-sm shadow-md transition cursor-pointer"
             >
-              Passer à Populaire (3 vendeurs) ou Pro (10) 🚀
+              Passer à Populaire (7 vendeurs) ou Pro (15) 🚀
             </button>
           )}
         </div>

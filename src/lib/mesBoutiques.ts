@@ -9,8 +9,8 @@ import { ensurePatronExistsInSupabase } from './supabaseHelper';
 
 export { getActiveBoutiqueId };
 
-export const PRO_MAX_ARTICLES = 300;
-export const PRO_MAX_EMPLOYEES = 10;
+export const PRO_MAX_ARTICLES = 600;
+export const PRO_MAX_EMPLOYEES = 15;
 export const PRO_MAX_BOUTIQUES = 3;
 
 /**
@@ -159,7 +159,7 @@ export async function getOwnerStores(ownerOrAnyStoreId: string): Promise<Patron[
 }
 
 /**
- * RÈGLE D'OR : Calcule le total d'articles actifs (non supprimés) par patron_id, TOUTES boutiques réunies (<= 300)
+ * RÈGLE D'OR : Calcule le total d'articles actifs (non supprimés) par patron_id, TOUTES boutiques réunies (<= 600)
  */
 export async function getTotalArticleCount(ownerOrAnyStoreId: string): Promise<number> {
   try {
@@ -212,7 +212,7 @@ export async function getTotalArticleCount(ownerOrAnyStoreId: string): Promise<n
 }
 
 /**
- * Vérifie si on peut ajouter un article pour Pro (<= 300 actifs au total TOUTES boutiques du patron réunies)
+ * Vérifie si on peut ajouter un article pour Pro (<= 600 actifs au total TOUTES boutiques du patron réunies)
  */
 export async function canAddArticlePro(
   ownerOrAnyStoreId: string
@@ -226,7 +226,7 @@ export async function canAddArticlePro(
     max: PRO_MAX_ARTICLES,
     message: allowed
       ? undefined
-      : `Limite de produits atteinte pour votre abonnement (${PRO_MAX_ARTICLES}/${PRO_MAX_ARTICLES}). Supprimez un produit ou passez à un plan supérieur.`,
+      : `Tu as atteint la limite de ${PRO_MAX_ARTICLES} articles de l'abonnement Pro.`,
   };
 }
 
@@ -284,7 +284,7 @@ export async function getTotalEmployeeCount(ownerOrAnyStoreId: string): Promise<
 }
 
 /**
- * Vérifie si on peut ajouter un employé pour Pro (<= 10 au total sur toutes les boutiques du patron)
+ * Vérifie si on peut ajouter un employé pour Pro (<= 15 au total sur toutes les boutiques du patron)
  */
 export async function canAddEmployeePro(
   ownerOrAnyStoreId: string
@@ -298,7 +298,7 @@ export async function canAddEmployeePro(
     max: PRO_MAX_EMPLOYEES,
     message: allowed
       ? undefined
-      : `Limite d'employés atteinte (${PRO_MAX_EMPLOYEES}/${PRO_MAX_EMPLOYEES})`,
+      : `Tu as atteint la limite de ${PRO_MAX_EMPLOYEES} vendeurs de l'abonnement Pro.`,
   };
 }
 

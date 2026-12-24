@@ -410,7 +410,11 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
             </div>
             <div>
               <h4 className="font-black text-sm sm:text-base">
-                Limite de produits atteinte pour votre abonnement ({currentLimites.maxArticles}/{currentLimites.maxArticles}).
+                {currentLimites.plan === 'populaire'
+                  ? "Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles."
+                  : currentLimites.plan === 'pro'
+                  ? "Tu as atteint la limite de 600 articles de l'abonnement Pro."
+                  : `Limite de produits atteinte pour votre abonnement (${currentLimites.maxArticles}/${currentLimites.maxArticles}).`}
               </h4>
               <p className="text-xs font-semibold text-amber-800">
                 Supprimez un produit ou passez à un plan supérieur. ({totalPatronArticles} / {currentLimites.maxArticles} utilisés sur toutes vos boutiques)
@@ -423,7 +427,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
               onClick={() => onOpenSubscriptionModal(currentLimites.plan === 'essai' ? 'populaire' : 'pro', 'Augmenter votre limite d\'articles')}
               className="px-4 py-2 rounded-xl bg-[#0A53FF] hover:bg-blue-700 active:scale-95 text-white font-black text-xs shadow-md transition cursor-pointer shrink-0"
             >
-              {currentLimites.plan === 'essai' ? 'Passer à Populaire (100)' : 'Passer à Pro (300 articles) 👑'}
+              {currentLimites.plan === 'essai' ? 'Passer à Populaire (150)' : 'Passer à Pro (600 articles) 👑'}
             </button>
           )}
         </div>

@@ -258,7 +258,7 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
               </h3>
               <p className="text-xs sm:text-sm font-bold opacity-90 mt-1">
                 L'offre Boutique Pro vous permet d'ouvrir jusqu'à 3 boutiques distinctes, de
-                répartir vos 300 articles et 10 employés, et de verrouiller chaque téléphone sur son
+                répartir vos {PRO_MAX_ARTICLES} articles et {PRO_MAX_EMPLOYEES} employés, et de verrouiller chaque téléphone sur son
                 point de vente.
               </p>
             </div>
@@ -280,7 +280,7 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
 
       {/* CARTES STATS RÉSUMÉ DU FORFAIT PRO RÉPARTI */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        {/* 1. Total Articles Réunis <= 300 */}
+        {/* 1. Total Articles Réunis <= 600 */}
         <div className="p-5 rounded-3xl bg-white border-2 border-orange-200 shadow-sm space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-black uppercase tracking-wider text-orange-600 flex items-center gap-1.5">
@@ -313,7 +313,7 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
               className={`h-full transition-all rounded-full ${
                 totalArticles >= PRO_MAX_ARTICLES
                   ? 'bg-red-500'
-                  : totalArticles >= 250
+                  : totalArticles >= 500
                   ? 'bg-amber-500'
                   : 'bg-emerald-500'
               }`}
@@ -324,7 +324,7 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
           </div>
         </div>
 
-        {/* 2. Total Employés Réunis <= 10 */}
+        {/* 2. Total Employés Réunis <= 15 */}
         <div className="p-5 rounded-3xl bg-white border-2 border-purple-200 shadow-sm space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-black uppercase tracking-wider text-purple-700 flex items-center gap-1.5">

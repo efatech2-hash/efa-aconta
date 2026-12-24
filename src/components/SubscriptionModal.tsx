@@ -1,6 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, X, Shield, Sparkles, MessageCircle, Crown, Lock, PhoneCall } from 'lucide-react';
 import type { Patron, SubscriptionStatus } from '../lib/types';
+import {
+  DEFAULT_SUBSCRIPTION_TARIFS,
+  fetchPublicTarifs,
+  formatTarifFcfa,
+  getCachedTarifs,
+  type SubscriptionTarifs,
+} from '../lib/tarifs';
 
 interface SubscriptionModalProps {
   isOpen: boolean;
@@ -8,7 +15,7 @@ interface SubscriptionModalProps {
   onClose?: () => void;
   patron?: Patron | null;
   highlightPlan?: 'populaire' | 'pro' | null;
-  featureReason?: string; // Ex: "Ajout de plus de 100 articles" ou "Multi-boutique"
+  featureReason?: string; // Ex: "Ajout de plus de 150 articles" ou "Multi-boutique"
   onPlanSelected?: (newStatus: SubscriptionStatus) => void;
 }
 
@@ -22,6 +29,26 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   onPlanSelected,
 }) => {
   const [selectedBilling, setSelectedBilling] = useState<'mensuel' | 'annuel'>('mensuel');
+  const [tarifs, setTarifs] = useState<SubscriptionTarifs>(() => getCachedTarifs());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    fetchPublicTarifs().then((loaded) => {
+      if (active) setTarifs(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
+
+  const safePopMensuel = tarifs.populaire_mensuel || DEFAULT_SUBSCRIPTION_TARIFS.populaire_mensuel;
+  const safePopAnnuel = tarifs.populaire_annuel || DEFAULT_SUBSCRIPTION_TARIFS.populaire_annuel;
+  const safePro3 = tarifs.pro_3mois || DEFAULT_SUBSCRIPTION_TARIFS.pro_3mois;
+  const safePro6 = tarifs.pro_6mois || DEFAULT_SUBSCRIPTION_TARIFS.pro_6mois;
+  const safePro1An = tarifs.pro_1an || DEFAULT_SUBSCRIPTION_TARIFS.pro_1an;
+  const popJour = Math.max(1, Math.round(safePopMensuel / 30));
+  const popMensuelFromAnnuel = Math.max(1, Math.round(safePopAnnuel / 12));
 
   if (!isOpen) return null;
 
@@ -182,15 +209,15 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
               <div className="my-4">
                 {selectedBilling === 'annuel' ? (
                   <div>
-                    <span className="text-3xl sm:text-4xl font-black text-gray-900">16 500 F</span>
+                    <span className="text-3xl sm:text-4xl font-black text-gray-900">{formatTarifFcfa(safePopAnnuel)}</span>
                     <span className="text-sm font-bold text-gray-500 ml-1">/ an</span>
-                    <p className="text-xs font-bold text-gray-400 mt-0.5">Soit ~1 375 F / mois</p>
+                    <p className="text-xs font-bold text-gray-400 mt-0.5">Soit ~{formatTarifFcfa(popMensuelFromAnnuel)} / mois</p>
                   </div>
                 ) : (
                   <div>
-                    <span className="text-3xl sm:text-4xl font-black text-gray-900">1 500 F</span>
+                    <span className="text-3xl sm:text-4xl font-black text-gray-900">{formatTarifFcfa(safePopMensuel)}</span>
                     <span className="text-sm font-bold text-gray-500 ml-1">/ mois</span>
-                    <p className="text-xs font-bold text-gray-400 mt-0.5">= 50 F / jour seulement</p>
+                    <p className="text-xs font-bold text-gray-400 mt-0.5">= {formatTarifFcfa(popJour)} / jour seulement</p>
                   </div>
                 )}
               </div>
@@ -204,15 +231,15 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
               <ul className="space-y-2.5 text-xs sm:text-sm font-bold text-gray-800">
                 <li className="flex items-center gap-2.5">
                   <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 stroke-[3]" />
-                  <span>100 articles au catalogue</span>
+                  <span>150 articles au catalogue</span>
                 </li>
                 <li className="flex items-center gap-2.5">
                   <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 stroke-[3]" />
-                  <span>3 vendeurs avec code PIN</span>
+                  <span>7 vendeurs avec code PIN</span>
                 </li>
                 <li className="flex items-center gap-2.5">
                   <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 stroke-[3]" />
-                  <span>3 appareils connectés (même compte sur 3 appareils)</span>
+                  <span>5 appareils connectés (même compte sur 5 appareils)</span>
                 </li>
                 <li className="flex items-center gap-2.5">
                   <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 stroke-[3]" />
@@ -261,15 +288,15 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
               <div className="my-4">
                 {selectedBilling === 'annuel' ? (
                   <div>
-                    <span className="text-3xl sm:text-4xl font-black text-gray-900">90 000 F</span>
+                    <span className="text-3xl sm:text-4xl font-black text-gray-900">{formatTarifFcfa(safePro1An)}</span>
                     <span className="text-sm font-bold text-gray-500 ml-1">/ 1 an</span>
-                    <p className="text-xs font-bold text-gray-400 mt-0.5">Offre annuelle complète 90.000 F</p>
+                    <p className="text-xs font-bold text-gray-400 mt-0.5">Offre annuelle complète {formatTarifFcfa(safePro1An)}</p>
                   </div>
                 ) : (
                   <div>
-                    <span className="text-3xl sm:text-4xl font-black text-gray-900">50 000 F</span>
+                    <span className="text-3xl sm:text-4xl font-black text-gray-900">{formatTarifFcfa(safePro6)}</span>
                     <span className="text-sm font-bold text-gray-500 ml-1">/ 6 mois</span>
-                    <p className="text-xs font-bold text-gray-400 mt-0.5">Ou 25.000 F (3 mois)</p>
+                    <p className="text-xs font-bold text-gray-400 mt-0.5">Ou {formatTarifFcfa(safePro3)} (3 mois)</p>
                   </div>
                 )}
               </div>
@@ -283,15 +310,15 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
               <ul className="space-y-2 text-xs sm:text-sm font-bold text-gray-800">
                 <li className="flex items-center gap-2.5">
                   <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 stroke-[3]" />
-                  <span>300 articles en stock</span>
+                  <span>600 articles en stock (total pour les 3 boutiques)</span>
                 </li>
                 <li className="flex items-center gap-2.5">
                   <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 stroke-[3]" />
-                  <span>10 vendeurs avec code PIN</span>
+                  <span>15 vendeurs avec code PIN</span>
                 </li>
                 <li className="flex items-center gap-2.5">
                   <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 stroke-[3]" />
-                  <span>5 appareils connectés (même compte sur 5 appareils)</span>
+                  <span>10 appareils connectés (même compte sur 10 appareils)</span>
                 </li>
                 <li className="flex items-center gap-2.5">
                   <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 stroke-[3]" />

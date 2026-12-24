@@ -19,6 +19,7 @@ import {
 import type { Patron, SubscriptionStatus } from '../lib/types';
 import { BoutonRetour } from './BoutonRetour';
 import { getSubscriptionUsage, PLAN_CONFIGS, getTrialEndDateFromPatron } from '../lib/checkLimits';
+import { fetchPublicTarifs, formatTarifFcfa, getCachedTarifs, type SubscriptionTarifs } from '../lib/tarifs';
 
 interface MonAbonnementScreenProps {
   patron: Patron;
@@ -36,6 +37,7 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
   const [usage, setUsage] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [tarifs, setTarifs] = useState<SubscriptionTarifs>(() => getCachedTarifs());
 
   const loadUsageData = async () => {
     setIsLoading(true);
@@ -51,6 +53,7 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
 
   useEffect(() => {
     loadUsageData();
+    fetchPublicTarifs().then(setTarifs);
   }, [patron]);
 
   const currentPlan: SubscriptionStatus = patron.subscription_status || 'trial';
@@ -148,14 +151,14 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
                 onClick={() => onOpenSubscriptionModal('populaire', 'Activer le forfait Populaire')}
                 className="px-5 py-3 rounded-2xl bg-white/20 hover:bg-white/30 active:scale-95 text-white font-black text-xs sm:text-sm border border-white/40 transition cursor-pointer flex items-center gap-2"
               >
-                <span>Forfait Populaire (1 500 F)</span>
+                <span>Forfait Populaire ({formatTarifFcfa(tarifs.populaire_mensuel)})</span>
               </button>
             )}
           </div>
         </div>
       </div>
 
-      {/* JAUGES D'USAGE EN TEMPS RÉEL (EX: 45/100 ARTICLES) */}
+      {/* JAUGES D'USAGE EN TEMPS RÉEL (EX: 45/150 ARTICLES) */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-base sm:text-lg font-black text-gray-900">
@@ -205,7 +208,13 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
               {usage.articles.isLimitReached && (
                 <p className="text-xs font-bold text-red-600 flex items-center gap-1">
                   <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                  <span>Limite atteinte. Passez à Pro pour débloquer 300 articles.</span>
+                  <span>
+                    {isPopulaire
+                      ? "Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles."
+                      : isPro
+                      ? "Tu as atteint la limite de 600 articles de l'abonnement Pro."
+                      : "Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles."}
+                  </span>
                 </p>
               )}
             </div>
@@ -241,7 +250,13 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
               {usage.employes.isLimitReached && (
                 <p className="text-xs font-bold text-red-600 flex items-center gap-1">
                   <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                  <span>Limite atteinte. Passez à Pro pour autoriser jusqu'à 10 vendeurs.</span>
+                  <span>
+                    {isPopulaire
+                      ? "Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire."
+                      : isPro
+                      ? "Tu as atteint la limite de 15 vendeurs de l'abonnement Pro."
+                      : "Limite atteinte. Passez à Populaire (7 vendeurs) ou Pro (15 vendeurs)."}
+                  </span>
                 </p>
               )}
             </div>
@@ -411,7 +426,7 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
           </div>
         </div>
         <p className="text-xs sm:text-sm font-semibold text-emerald-900 leading-relaxed">
-          Pour renouveler ou débloquer votre abonnement (6 mois à 50 000 F CFA ou 1 an à 90 000 F CFA),
+          Pour renouveler ou débloquer votre abonnement (6 mois à {formatTarifFcfa(tarifs.pro_6mois)} CFA ou 1 an à {formatTarifFcfa(tarifs.pro_1an)} CFA),
           contactez directement notre service commercial par WhatsApp pour activer votre compte.
         </p>
 
