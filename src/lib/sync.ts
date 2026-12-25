@@ -101,6 +101,12 @@ async function markLocalSynced(tableName: string, recordId: string) {
       await db.produits.update(recordId, { synced: true } as any).catch(() => {});
     } else if (tableName === 'historique_actions') {
       await db.historiqueActions.update(recordId, { synced: true } as any).catch(() => {});
+    } else if (tableName === 'fournisseurs') {
+      await db.fournisseurs.update(recordId, { synced: true }).catch(() => {});
+    } else if (tableName === 'fournisseur_lignes') {
+      await db.fournisseurLignes.update(recordId, { synced: true }).catch(() => {});
+    } else if (tableName === 'fournisseur_remboursements') {
+      await db.fournisseurRemboursements.update(recordId, { synced: true }).catch(() => {});
     }
   } catch {}
 }
@@ -247,7 +253,15 @@ export async function processSyncQueue(): Promise<{ syncedCount: number; errors:
           queryPromise = table.update(payloadData).eq('id', item.record_id);
         } else if (item.action === 'delete') {
           let delQuery = table.delete().eq('id', item.record_id);
-          if (payloadData?.boutique_id && (item.table_name === 'credits' || item.table_name === 'ventes' || item.table_name === 'depenses')) {
+          if (
+            payloadData?.boutique_id &&
+            (item.table_name === 'credits' ||
+              item.table_name === 'ventes' ||
+              item.table_name === 'depenses' ||
+              item.table_name === 'fournisseurs' ||
+              item.table_name === 'fournisseur_lignes' ||
+              item.table_name === 'fournisseur_remboursements')
+          ) {
             delQuery = delQuery.eq('boutique_id', payloadData.boutique_id);
           }
           queryPromise = delQuery;

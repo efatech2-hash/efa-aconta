@@ -24,7 +24,15 @@ export const FORBIDDEN_EMPLOYEE_MUTATION_FIELDS = [
 ] as const;
 
 export const TABLE_FIELD_WHITELIST: Record<
-  'employes' | 'produits' | 'ventes' | 'depenses' | 'presences' | 'audit_logs',
+  | 'employes'
+  | 'produits'
+  | 'ventes'
+  | 'depenses'
+  | 'presences'
+  | 'audit_logs'
+  | 'fournisseurs'
+  | 'fournisseur_lignes'
+  | 'fournisseur_remboursements',
   Partial<Record<WhitelistRole, readonly string[]>>
 > = {
   employes: {
@@ -74,6 +82,7 @@ export const TABLE_FIELD_WHITELIST: Record<
       'prix_05',
       'prix_025',
       'categorie',
+      'en_magasin',
       'status',
       'is_deleted',
       'created_at',
@@ -94,6 +103,7 @@ export const TABLE_FIELD_WHITELIST: Record<
       'prix_05',
       'prix_025',
       'categorie',
+      'en_magasin',
       'status',
       'is_deleted',
       'created_at',
@@ -148,6 +158,24 @@ export const TABLE_FIELD_WHITELIST: Record<
     gerant: ['id', 'boutique_id', 'patron_id', 'employe_id', 'employe_nom', 'employe_role', 'action', 'details', 'montant', 'created_at'],
     caissier: ['id', 'boutique_id', 'patron_id', 'employe_id', 'employe_nom', 'employe_role', 'action', 'details', 'montant', 'created_at'],
     vendeur: ['id', 'boutique_id', 'patron_id', 'employe_id', 'employe_nom', 'employe_role', 'action', 'details', 'montant', 'created_at'],
+  },
+  fournisseurs: {
+    patron: ['id', 'boutique_id', 'patron_id', 'nom', 'telephone', 'created_at', 'updated_at'],
+    gerant: ['id', 'boutique_id', 'patron_id', 'nom', 'telephone', 'created_at', 'updated_at'],
+    caissier: [],
+    vendeur: [],
+  },
+  fournisseur_lignes: {
+    patron: ['id', 'fournisseur_id', 'boutique_id', 'patron_id', 'nom_produit', 'quantite', 'prix_unitaire', 'created_at', 'updated_at'],
+    gerant: ['id', 'fournisseur_id', 'boutique_id', 'patron_id', 'nom_produit', 'quantite', 'prix_unitaire', 'created_at', 'updated_at'],
+    caissier: [],
+    vendeur: [],
+  },
+  fournisseur_remboursements: {
+    patron: ['id', 'fournisseur_id', 'boutique_id', 'patron_id', 'montant', 'date', 'note', 'created_at'],
+    gerant: ['id', 'fournisseur_id', 'boutique_id', 'patron_id', 'montant', 'date', 'note', 'created_at'],
+    caissier: [],
+    vendeur: [],
   },
 };
 

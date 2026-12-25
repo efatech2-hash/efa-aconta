@@ -14,6 +14,7 @@ import {
   Lock,
   SlidersHorizontal,
   Calculator,
+  Archive,
 } from 'lucide-react';
 import type { Patron, Produit } from '../lib/types';
 import { db } from '../lib/db';
@@ -210,8 +211,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
     speakFrench('Photo sélectionnée pour le produit !');
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveProduct = async (enMagasin: boolean) => {
     if (!nom.trim()) {
       setFeedback('Donne un nom au produit.');
       return;
@@ -282,6 +282,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       prix_075: prix075Val,
       prix_05: prix05Val,
       prix_025: prix025Val,
+      en_magasin: enMagasin,
       created_at: new Date().toISOString(),
     };
 
@@ -305,6 +306,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
             prix_05: newProduit.prix_05,
             prix_025: newProduit.prix_025,
             photo_url: finalPhotoUrl,
+            en_magasin: enMagasin,
             created_at: newProduit.created_at,
           },
           patron
@@ -350,8 +352,13 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
         });
       }
 
-      speakFrench(`Produit ${newProduit.nom} ajouté avec succès au stock !`);
-      setFeedback(`Produit "${newProduit.nom}" ajouté avec succès !`);
+      if (enMagasin) {
+        speakFrench(`Produit ${newProduit.nom} mis en magasin.`);
+        setFeedback(`Produit "${newProduit.nom}" mis en magasin (masqué de Vendre) !`);
+      } else {
+        speakFrench(`Produit ${newProduit.nom} ajouté avec succès au stock !`);
+        setFeedback(`Produit "${newProduit.nom}" ajouté avec succès !`);
+      }
 
       clearFormState('ajouter_stock');
       setNom('');
@@ -375,6 +382,11 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveProduct(false);
   };
 
   return (
@@ -687,28 +699,44 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
           </div>
         )}
 
-        {/* BOUTON ENREGISTRER PRODUIT GÉANT ORANGE */}
-        <button
-          type="submit"
-          disabled={isLoading || isLimitReached}
-          className={`w-full min-h-[85px] py-4 px-6 rounded-2xl font-black text-xl sm:text-2xl flex items-center justify-center gap-3 shadow-xl transition border-2 mt-4 cursor-pointer ${
-            isLimitReached
-              ? 'bg-gray-200 border-gray-300 text-gray-400 cursor-not-allowed opacity-80'
-              : 'bg-[#E17055] hover:bg-orange-600 active:scale-95 text-white shadow-orange-500/25 border-orange-500'
-          }`}
-        >
-          {isLimitReached ? (
-            <>
-              <Lock className="w-7 h-7 stroke-[2.5]" />
-              <span>LIMITE ATTEINTE (PASSER À PRO)</span>
-            </>
-          ) : (
-            <>
-              <Plus className="w-8 h-8 stroke-[3]" />
-              <span>{isLoading ? 'ENREGISTREMENT...' : 'ENREGISTRER LE PRODUIT'}</span>
-            </>
-          )}
-        </button>
+        {/* BOUTONS DU BAS : ENREGISTRER (orange -> Boutique) & METTRE EN MAGASIN (gris) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
+          <button
+            type="submit"
+            disabled={isLoading || isLimitReached}
+            className={`w-full min-h-[72px] py-4 px-5 rounded-2xl font-black text-lg sm:text-xl flex items-center justify-center gap-2.5 shadow-xl transition border-2 cursor-pointer ${
+              isLimitReached
+                ? 'bg-gray-200 border-gray-300 text-gray-400 cursor-not-allowed opacity-80'
+                : 'bg-[#E17055] hover:bg-orange-600 active:scale-95 text-white shadow-orange-500/25 border-orange-500'
+            }`}
+          >
+            {isLimitReached ? (
+              <>
+                <Lock className="w-6 h-6 stroke-[2.5]" />
+                <span>LIMITE ATTEINTE</span>
+              </>
+            ) : (
+              <>
+                <Plus className="w-7 h-7 stroke-[3]" />
+                <span>{isLoading ? 'ENREGISTREMENT...' : 'ENREGISTRER'}</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={isLoading || isLimitReached}
+            onClick={() => saveProduct(true)}
+            className={`w-full min-h-[72px] py-4 px-5 rounded-2xl font-black text-lg flex items-center justify-center gap-2.5 shadow-lg transition border-2 cursor-pointer ${
+              isLimitReached
+                ? 'bg-gray-200 border-gray-300 text-gray-400 cursor-not-allowed opacity-80'
+                : 'bg-gray-600 hover:bg-gray-700 active:scale-95 text-white border-gray-500'
+            }`}
+          >
+            <Archive className="w-6 h-6 shrink-0" />
+            <span>Mettre en magasin</span>
+          </button>
+        </div>
       </form>
 
       {/* MINI MODAL AVANCÉ : PRIX DE GROS + PRIX PAR FRACTION OPTIONNELS */}

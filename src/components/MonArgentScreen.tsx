@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   Award,
   PackagePlus,
+  Download,
 } from 'lucide-react';
 import type { Patron, Vente, Depense, Credit, Produit, CurrentUser, LogSuppression } from '../lib/types';
 import { db } from '../lib/db';
@@ -28,6 +29,7 @@ import {
   formatMontantExactFr,
   parseDecimalInput,
 } from '../lib/accord';
+import { canDownloadSaleReceipt, downloadSaleReceiptPDF } from '../lib/receiptPdf';
 import { logAction } from '../lib/historique';
 import { logAuditEvent } from '../lib/auditLogs';
 import { BoutonRetour } from './BoutonRetour';
@@ -260,6 +262,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
               status: v.status || 'active',
               is_deleted: Boolean(v.is_deleted),
               vendu_par_id: v.vendu_par_id || patron.id,
+              employee_id: v.employee_id || null,
               vendu_par_nom: v.vendu_par_nom || patron.nom,
               vendu_par_genre: v.vendu_par_genre || 'femme',
               date: v.date || v.created_at || new Date().toISOString(),
@@ -292,6 +295,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
               is_deleted: Boolean(t.is_deleted),
               type: t.type,
               vendu_par_id: t.vendu_par_id || patron.id,
+              employee_id: t.employee_id || null,
               vendu_par_nom: t.vendu_par_nom || patron.nom,
               vendu_par_genre: t.vendu_par_genre || 'femme',
               date: t.date || t.created_at || new Date().toISOString(),
@@ -1825,7 +1829,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                     <div className="text-right">
                       <span className="block font-black text-lg text-gray-900">
                         {formatMontantExactFr(v.montant_total)} F
@@ -1839,17 +1843,52 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
                       </span>
                     </div>
 
-                    {/* CORRECTION 11 : BOUTON SUPPRIMER (RÉSERVÉ AU PATRON) */}
-                    {currentUser.role === 'patron' && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedVenteToDelete(v)}
-                        className="p-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 active:scale-95 transition"
-                        title="Annuler/Supprimer cette vente et remettre le stock"
-                      >
-                        <Trash2 className="w-5 h-5" />
-                      </button>
-                    )}
+                    {/* MODIFICATION 12 : BOUTON TÉLÉCHARGER REÇU (Patron, Gérant, Caissier) bien séparé de Supprimer */}
+                    <div className="flex items-center gap-4 pl-1">
+                      {canDownloadSaleReceipt(currentUser, v, activeBoutiqueId) && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!canDownloadSaleReceipt(currentUser, v, activeBoutiqueId)) return;
+                            try {
+                              const localFallbackSale = (await db.ventes.get(v.id)) || null;
+                              const sellerRoleLabel =
+                                v.vendu_par_id === patron.id
+                                  ? getAccord(v.vendu_par_genre).titrePatron
+                                  : 'Vendeur';
+                              downloadSaleReceiptPDF(v, {
+                                nomBoutique: patron.nom_boutique || 'MA BOUTIQUE',
+                                allSales: activeVentes,
+                                localFallbackSale,
+                                sellerRoleLabel,
+                                credits: effectiveCredits,
+                              });
+                            } catch (err) {
+                              console.error('[MonArgent] Erreur téléchargement reçu PDF:', err);
+                              alert('Impossible de générer le reçu PDF pour cette vente.');
+                            }
+                          }}
+                          className="p-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0984E3] border border-blue-200 active:scale-95 transition cursor-pointer"
+                          title="Télécharger le reçu PDF"
+                          aria-label="Télécharger le reçu PDF"
+                        >
+                          <Download className="w-5 h-5" />
+                        </button>
+                      )}
+
+                      {/* CORRECTION 11 : BOUTON SUPPRIMER (RÉSERVÉ AU PATRON SEULEMENT) */}
+                      {currentUser.role === 'patron' && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedVenteToDelete(v)}
+                          className="p-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 active:scale-95 transition cursor-pointer ml-1"
+                          title="Annuler/Supprimer cette vente et remettre le stock"
+                          aria-label="Annuler/Supprimer cette vente"
+                        >
+                          <Trash2 className="w-5 h-5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}

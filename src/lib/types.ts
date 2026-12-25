@@ -116,6 +116,7 @@ export interface Produit {
   prix_05?: number | null; // Prix total fixé (optionnel) pour exactement 0,5 unité
   prix_025?: number | null; // Prix total fixé (optionnel) pour exactement 0,25 unité
   categorie?: string; // Correction 5: catégorie article
+  en_magasin?: boolean; // Mod 11: true = en réserve/magasin (invisible dans Vendre, compte dans le quota)
   is_exemple?: boolean; // Marqueur pour produits de démonstration
   status?: 'active' | 'deleted' | string;
   is_deleted?: boolean;
@@ -349,5 +350,41 @@ export interface AuditLogEntry {
   details: string;
   montant?: number | null;
   created_at: string;
+  synced?: boolean;
+}
+
+export interface Fournisseur {
+  id: string;
+  boutique_id: string;
+  patron_id?: string | null;
+  nom: string;
+  telephone: string;
+  created_at: string;
+  updated_at?: string;
+  synced?: boolean;
+}
+
+export interface FournisseurLigne {
+  id: string;
+  fournisseur_id: string;
+  boutique_id: string;
+  patron_id?: string | null;
+  nom_produit: string;
+  quantite: number;
+  prix_unitaire: number;
+  created_at: string;
+  updated_at?: string;
+  synced?: boolean;
+}
+
+export interface FournisseurRemboursement {
+  id: string;
+  fournisseur_id: string;
+  boutique_id: string;
+  patron_id?: string | null;
+  montant: number;
+  date: string;
+  note?: string | null;
+  created_at?: string;
   synced?: boolean;
 }

@@ -21,6 +21,7 @@ import type { Produit, Patron, VenteItem, CurrentUser, Credit } from '../lib/typ
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
 import { speakFrench } from '../lib/speech';
+import { generateSaleTicketPDF } from '../lib/receiptPdf';
 import {
   getAccord,
   getEmployeRoleLabel,
@@ -196,12 +197,18 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     [currentUser.role, currentUser.genre, accord.titrePatron]
   );
 
-  // Filtrage mémoïsé des produits par recherche manuelle ou vocale (sur TOUS les produits)
+  // Filtrage mémoïsé : exclut strictement les articles "En magasin" de Vendre
+  const boutiqueProducts = useMemo(
+    () => products.filter((p) => !Boolean(p.en_magasin)),
+    [products]
+  );
+
+  // Filtrage mémoïsé des produits par recherche manuelle ou vocale (Boutique uniquement)
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter((p) => p.nom.toLowerCase().includes(q));
-  }, [products, searchQuery]);
+    if (!q) return boutiqueProducts;
+    return boutiqueProducts.filter((p) => p.nom.toLowerCase().includes(q));
+  }, [boutiqueProducts, searchQuery]);
 
   // Réinitialiser la pagination lorsque la recherche change
   useEffect(() => {
@@ -230,10 +237,10 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     return () => observer.disconnect();
   }, [visibleCount, filteredProducts.length]);
 
-  // Traitement retour de la recherche vocale
+  // Traitement retour de la recherche vocale (Boutique uniquement)
   const handleVoiceSearchResult = useCallback((transcript: string) => {
     const term = transcript.trim().toLowerCase();
-    const matching = products.filter((p) =>
+    const matching = boutiqueProducts.filter((p) =>
       p.nom.toLowerCase().includes(term)
     );
     if (matching.length === 1) {
@@ -243,7 +250,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     } else {
       speakFrench(`Aucun produit trouvé pour ${transcript}`);
     }
-  }, [products]);
+  }, [boutiqueProducts]);
   const [generatedTicket, setGeneratedTicket] = useState<{
     ticketId: string;
     pdfBlobUrl: string;
@@ -306,8 +313,12 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     };
   }, [canNegotiate, currentUser.role]);
 
-  // Ajout d'un produit au panier
+  // Ajout d'un produit au panier (refuse strictement les produits En magasin)
   const handleAddToCart = useCallback((prod: Produit) => {
+    if (Boolean(prod.en_magasin)) {
+      speakFrench('Cet article est en magasin. Déplace-le en boutique pour le vendre.');
+      return;
+    }
     const prodStock = round2(Number(prod.stock_qte) || 0);
     if (prodStock <= 0) {
       speakFrench('Attention, ce produit est en rupture de stock.');
@@ -458,91 +469,29 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     [cart]
   );
 
-  // Génération du Ticket PDF avec jsPDF
+  // Génération du Ticket PDF via le modèle partagé unique (src/lib/receiptPdf.ts)
   const generateTicketPDF = (ticketId: string, isCreditSale: boolean, reste: number): { pdfDoc: jsPDF; pdfBlobUrl: string } => {
-    const doc = new jsPDF({
-      orientation: 'portrait',
-      unit: 'mm',
-      format: [80, 160], // Format Ticket de caisse 80mm
+    const safeReste = isCreditSale ? Math.min(totalGeneral, Math.max(0, reste)) : 0;
+    const { pdfDoc, pdfBlobUrl } = generateSaleTicketPDF({
+      ticketId,
+      nomBoutique: patron.nom_boutique || 'MA BOUTIQUE',
+      dateIso: new Date().toISOString(),
+      sellerLabel: sellerRoleLabel,
+      sellerName: currentUser.nom,
+      clientNom: clientNom.trim(),
+      items: cart.map((item) => ({
+        produit_nom: item.produit_nom,
+        qte: item.qte,
+        prix_unitaire_negocie: item.prix_unitaire_negocie,
+        sous_total: item.sous_total,
+        isFractionPrice: Boolean(item.isFractionPrice),
+      })),
+      total: totalGeneral,
+      estCredit: isCreditSale,
+      montantPaye: isCreditSale ? round2(Math.max(0, totalGeneral - safeReste)) : totalGeneral,
+      resteAPayer: safeReste,
     });
-
-    const now = new Date();
-    const dateStr = now.toLocaleDateString('fr-FR', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-    }) + ' ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-
-    // En-tête
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
-    doc.text(patron.nom_boutique || 'MA BOUTIQUE', 40, 10, { align: 'center' });
-
-    doc.setFontSize(8);
-    doc.setFont('helvetica', 'normal');
-    doc.text('TICKET DE CAISSE OFFICIEL', 40, 15, { align: 'center' });
-    doc.text(`Ticket N° : ${ticketId}`, 40, 19, { align: 'center' });
-    doc.text(`Date : ${dateStr}`, 40, 23, { align: 'center' });
-    doc.text(`${sellerRoleLabel} : ${currentUser.nom}`, 40, 27, { align: 'center' });
-
-    if (clientNom.trim()) {
-      doc.setFont('helvetica', 'bold');
-      doc.text(`Client : ${clientNom.trim()}`, 40, 31, { align: 'center' });
-    }
-
-    doc.setLineWidth(0.3);
-    doc.line(5, 34, 75, 34);
-
-    // Lignes d'articles
-    let y = 39;
-    doc.setFontSize(7.5);
-    doc.setFont('helvetica', 'bold');
-    doc.text('ARTICLE', 5, y);
-    doc.text('QTÉ x PRIX', 43, y);
-    doc.text('TOTAL', 75, y, { align: 'right' });
-
-    y += 4;
-    doc.setFont('helvetica', 'normal');
-
-    cart.forEach((item) => {
-      doc.text(item.produit_nom.substring(0, 18), 5, y);
-      const qtyPriceLabel = item.isFractionPrice
-        ? `${formatQtyFr(item.qte)} (prix fixe)`
-        : `${formatQtyFr(item.qte)} x ${formatMontantExactFr(item.prix_unitaire_negocie)}F`;
-      doc.text(qtyPriceLabel, 43, y);
-      doc.text(`${formatMontantExactFr(item.sous_total)}F`, 75, y, { align: 'right' });
-      y += 5;
-    });
-
-    doc.line(5, y, 75, y);
-    y += 5;
-
-    // Total
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.text('TOTAL :', 5, y);
-    doc.text(`${formatMontantExactFr(totalGeneral)} F CFA`, 75, y, { align: 'right' });
-
-    y += 6;
-    doc.setFontSize(8);
-    if (isCreditSale) {
-      doc.text('MODE : VENTE À CRÉDIT', 5, y);
-      y += 4;
-      doc.text(`Reste à payer : ${formatMontantExactFr(reste)} F`, 5, y);
-    } else {
-      doc.text('MODE : COMPTANT (PAYÉ)', 5, y);
-    }
-
-    y += 8;
-    doc.setFont('helvetica', 'italic');
-    doc.setFontSize(8);
-    doc.text('Merci pour votre confiance !', 40, y, { align: 'center' });
-    y += 4;
-    doc.setFontSize(6.5);
-    doc.text('Géré avec EFA ACONTA', 40, y, { align: 'center' });
-
-    const blobUrl = doc.output('bloburl');
-    return { pdfDoc: doc, pdfBlobUrl: blobUrl as unknown as string };
+    return { pdfDoc, pdfBlobUrl };
   };
 
   // Validation finale du Panier (Réponse instantanée après réservation atomique du stock)
@@ -1189,7 +1138,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
       )}
 
       {/* CORRECTION 4: MESSAGE VIDE VERT + REDIRECTION VERS STOCK */}
-      {products.length === 0 ? (
+      {boutiqueProducts.length === 0 ? (
         <div className="min-h-[55vh] flex flex-col items-center justify-center text-center p-6 sm:p-12 bg-emerald-50/50 border-2 border-dashed border-emerald-300 rounded-3xl my-6 animate-in fade-in">
           {currentUser.role === 'patron' && onGoToStock ? (
             <button
@@ -1230,7 +1179,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
               1. Touche un article pour l'ajouter au panier :
             </label>
             <span className="text-xs font-bold text-gray-400">
-              {filteredProducts.length} sur {products.length} produit(s)
+              {filteredProducts.length} sur {boutiqueProducts.length} produit(s)
             </span>
           </div>
 

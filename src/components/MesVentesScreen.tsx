@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Receipt, ArrowLeft, ShoppingBag } from 'lucide-react';
+import { Receipt, ArrowLeft, ShoppingBag, Download } from 'lucide-react';
 import type { Vente, CurrentUser } from '../lib/types';
 import {
   getAccord,
@@ -10,12 +10,15 @@ import {
 } from '../lib/accord';
 import { BoutonRetour } from './BoutonRetour';
 import { supabase } from '../lib/supabase';
+import { db } from '../lib/db';
 import { getActiveBoutiqueId } from '../lib/deviceAuth';
+import { canDownloadSaleReceipt, downloadSaleReceiptPDF } from '../lib/receiptPdf';
 
 interface MesVentesScreenProps {
   currentUser: CurrentUser;
   ventes: Vente[];
   boutiqueId?: string;
+  nomBoutique?: string;
   onBack: () => void;
 }
 
@@ -34,6 +37,7 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
   currentUser,
   ventes,
   boutiqueId,
+  nomBoutique,
   onBack,
 }) => {
   const accord = getAccord(currentUser.genre);
@@ -69,7 +73,9 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
             est_credit: Boolean(v.est_credit),
             reste_a_payer: Number(v.reste_a_payer) || 0,
             vendu_par_id: v.vendu_par_id || currentUser.id,
+            employee_id: v.employee_id || null,
             vendu_par_nom: v.vendu_par_nom || currentUser.nom,
+            vendu_par_genre: v.vendu_par_genre || currentUser.genre,
             date: v.date || v.created_at || new Date().toISOString(),
             status: v.status || 'active',
             is_deleted: Boolean(v.is_deleted),
@@ -189,17 +195,46 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
                     })}
                   </p>
                 </div>
-                <div className="text-right">
-                  <span className="block font-black text-xl text-gray-900">
-                    {formatMontantExactFr(v.montant_total)} F
-                  </span>
-                  <span
-                    className={`inline-block text-[11px] font-black px-2.5 py-0.5 rounded-full ${
-                      v.est_credit ? 'bg-orange-100 text-orange-700' : 'bg-emerald-100 text-emerald-700'
-                    }`}
-                  >
-                    {v.est_credit ? 'À CRÉDIT' : 'COMPTANT'}
-                  </span>
+                <div className="flex items-center gap-3 shrink-0">
+                  <div className="text-right">
+                    <span className="block font-black text-xl text-gray-900">
+                      {formatMontantExactFr(v.montant_total)} F
+                    </span>
+                    <span
+                      className={`inline-block text-[11px] font-black px-2.5 py-0.5 rounded-full ${
+                        v.est_credit ? 'bg-orange-100 text-orange-700' : 'bg-emerald-100 text-emerald-700'
+                      }`}
+                    >
+                      {v.est_credit ? 'À CRÉDIT' : 'COMPTANT'}
+                    </span>
+                  </div>
+
+                  {/* MODIFICATION 12 : Téléchargement reçu PDF de SES PROPRES ventes uniquement (pas de bouton suppression) */}
+                  {canDownloadSaleReceipt(currentUser, v, activeBoutiqueId) && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!canDownloadSaleReceipt(currentUser, v, activeBoutiqueId)) return;
+                        try {
+                          const localFallbackSale = (await db.ventes.get(v.id)) || null;
+                          downloadSaleReceiptPDF(v, {
+                            nomBoutique: nomBoutique || 'MA BOUTIQUE',
+                            allSales: mySalesToday,
+                            localFallbackSale,
+                            sellerRoleLabel: roleLabel,
+                          });
+                        } catch (err) {
+                          console.error('[MesVentes] Erreur téléchargement reçu PDF:', err);
+                          alert('Impossible de générer le reçu PDF pour cette vente.');
+                        }
+                      }}
+                      className="p-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0984E3] border border-blue-200 active:scale-95 transition cursor-pointer"
+                      title="Télécharger le reçu PDF"
+                      aria-label="Télécharger le reçu PDF"
+                    >
+                      <Download className="w-5 h-5" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

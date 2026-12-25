@@ -20,6 +20,10 @@ import {
   SlidersHorizontal,
   PackagePlus,
   Calculator,
+  BookMarked,
+  Store,
+  Archive,
+  Search,
 } from 'lucide-react';
 import type { Patron, Produit } from '../lib/types';
 import { db } from '../lib/db';
@@ -43,6 +47,12 @@ import {
 import { BoutonRetour } from './BoutonRetour';
 import { NouvelArrivageModal } from './NouvelArrivageModal';
 import { PrixCalculatriceModal } from './PrixCalculatriceModal';
+import { FournisseursScreen } from './FournisseursScreen';
+import {
+  isProductEnMagasin,
+  filterProductsForStock,
+  type StockVisibilityFilter,
+} from '../lib/fournisseurs';
 import { deleteProductWithStorageCleanup } from '../lib/productDelete';
 import { checkProductQuota, uploadProductImage } from '../lib/productStorage';
 import { normalizePlanForCompression, type ProductPlan } from '../lib/productCompressor';
@@ -66,11 +76,13 @@ interface StockProductCardProps {
   isBas: boolean;
   onEdit: (p: Produit) => void;
   onAdjustQte: (p: Produit, delta: number) => void;
+  onPutInBoutique: (p: Produit) => void;
 }
 
-const StockProductCard = React.memo<StockProductCardProps>(({ p, isBas, onEdit, onAdjustQte }) => {
+const StockProductCard = React.memo<StockProductCardProps>(({ p, isBas, onEdit, onAdjustQte, onPutInBoutique }) => {
   const marge = p.prix_vente - p.prix_achat;
   const imgSrc = getOptimizedProductImageUrl(p.photo_url, 360);
+  const enMagasin = isProductEnMagasin(p);
 
   return (
     <div
@@ -91,7 +103,7 @@ const StockProductCard = React.memo<StockProductCardProps>(({ p, isBas, onEdit, 
         />
 
         {/* Badge statut stock en haut à gauche */}
-        <div className="absolute top-2 left-2 z-10">
+        <div className="absolute top-2 left-2 z-10 flex flex-col items-start gap-1">
           {p.stock_qte <= 0 ? (
             <span className="px-2.5 py-1 rounded-full bg-red-600 text-white font-black text-xs shadow">
               RUPTURE
@@ -104,6 +116,12 @@ const StockProductCard = React.memo<StockProductCardProps>(({ p, isBas, onEdit, 
           ) : (
             <span className="px-2.5 py-1 rounded-full bg-emerald-600 text-white font-black text-xs shadow">
               {formatQtyFr(p.stock_qte)} en stock
+            </span>
+          )}
+          {enMagasin && (
+            <span className="px-2.5 py-0.5 rounded-full bg-gray-700 text-white font-black text-[10px] uppercase shadow flex items-center gap-1 border border-white/40">
+              <Archive className="w-3 h-3" />
+              <span>En magasin</span>
             </span>
           )}
         </div>
@@ -183,6 +201,18 @@ const StockProductCard = React.memo<StockProductCardProps>(({ p, isBas, onEdit, 
             </button>
           </div>
         </div>
+
+        {/* Bouton rapide direct si le produit est en magasin */}
+        {enMagasin && (
+          <button
+            type="button"
+            onClick={() => onPutInBoutique(p)}
+            className="w-full py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-[11px] sm:text-xs flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
+          >
+            <Store className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Mettre en boutique</span>
+          </button>
+        )}
       </div>
     </div>
   );
@@ -207,6 +237,10 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   onOpenSubscriptionModal,
 }) => {
   const [showNouvelArrivage, setShowNouvelArrivage] = useState(false);
+  const [showFournisseurs, setShowFournisseurs] = useState(false);
+  const [stockFilter, setStockFilter] = useState<StockVisibilityFilter>('tous');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [productToPutInBoutique, setProductToPutInBoutique] = useState<Produit | null>(null);
   // Modal Édition
   const [editingProduct, setEditingProduct] = useState<Produit | null>(null);
   const [editNom, setEditNom] = useState('');
@@ -311,6 +345,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
               prix_025: p.prix_025 !== null && p.prix_025 !== undefined && Number(p.prix_025) > 0 ? round2(Number(p.prix_025)) : null,
               categorie: p.categorie || '',
               photo_url: p.photo_url || '',
+              en_magasin: Boolean(p.en_magasin),
               status: p.status || 'active',
               is_deleted: Boolean(p.is_deleted),
               synced: true,
@@ -331,7 +366,8 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 cur.prix_05 !== f.prix_05 ||
                 cur.prix_025 !== f.prix_025 ||
                 cur.prix_gros !== f.prix_gros ||
-                cur.seuil_gros !== f.seuil_gros
+                cur.seuil_gros !== f.seuil_gros ||
+                Boolean(cur.en_magasin) !== Boolean(f.en_magasin)
               );
             });
 
@@ -352,23 +388,33 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     }
   }, [patron.id]);
 
-  // Séparation stock bas et stock normal mémoïsée (produits actifs uniquement)
+  // Filtrage Tous / Boutique / En magasin combiné avec recherche
+  const { items: filteredStockProducts, counts: stockCounts } = useMemo(
+    () => filterProductsForStock(activeProducts, stockFilter, searchQuery),
+    [activeProducts, stockFilter, searchQuery]
+  );
+
+  useEffect(() => {
+    setVisibleNormalCount(STOCK_PAGE_SIZE);
+  }, [stockFilter, searchQuery]);
+
+  // Séparation stock bas et stock normal mémoïsée (produits filtrés)
   const stockBasProducts = useMemo(
     () =>
-      activeProducts.filter((p) => {
+      filteredStockProducts.filter((p) => {
         const seuil = p.seuil_alerte ?? 5;
         return p.stock_qte <= seuil;
       }),
-    [activeProducts]
+    [filteredStockProducts]
   );
 
   const stockNormalProducts = useMemo(
     () =>
-      activeProducts.filter((p) => {
+      filteredStockProducts.filter((p) => {
         const seuil = p.seuil_alerte ?? 5;
         return p.stock_qte > seuil;
       }),
-    [activeProducts]
+    [filteredStockProducts]
   );
 
   const displayedNormalProducts = useMemo(
@@ -545,11 +591,14 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     }
   }, [patron.id, onRefresh]);
 
-  // Enregistrer les modifications de l'article (Bouton Enregistrer bleu)
-  const handleSaveEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // Enregistrer les modifications de l'article (Bouton Enregistrer bleu = Boutique, bouton gris = En magasin)
+  const saveEditProduct = async (targetEnMagasin: boolean) => {
     if (!editingProduct) return;
 
+    if (!editNom.trim()) {
+      alert('Le nom de l\'article est obligatoire.');
+      return;
+    }
     if (!editCategorie.trim()) {
       alert('La catégorie est obligatoire (Ex : Boisson, Vêtement, Cosmétique...).');
       return;
@@ -579,6 +628,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       return;
     }
 
+    const wasEnMagasin = isProductEnMagasin(editingProduct);
     setIsSaving(true);
     try {
       const updatedFields: Partial<Produit> = {
@@ -594,6 +644,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         prix_05: prix05Val,
         prix_025: prix025Val,
         photo_url: editPhotoUrl,
+        en_magasin: targetEnMagasin,
       };
 
       await db.produits.update(editingProduct.id, updatedFields);
@@ -642,8 +693,19 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         });
       }
 
-      speakFrench(`Article ${editNom} mis à jour avec succès.`);
-      setFeedback(`Article "${editNom}" modifié avec succès !`);
+      if (wasEnMagasin && !targetEnMagasin) {
+        speakFrench(`Article ${editNom} mis en boutique. Il est maintenant disponible dans Vendre.`);
+        setFeedback(`"${editNom}" est maintenant en boutique et visible dans Vendre !`);
+      } else if (!wasEnMagasin && targetEnMagasin) {
+        speakFrench(`Article ${editNom} remis en magasin.`);
+        setFeedback(`"${editNom}" a été remis en magasin (masqué de Vendre).`);
+      } else if (targetEnMagasin) {
+        speakFrench(`Article ${editNom} mis à jour en magasin.`);
+        setFeedback(`Article "${editNom}" mis à jour (toujours en magasin).`);
+      } else {
+        speakFrench(`Article ${editNom} mis à jour avec succès.`);
+        setFeedback(`Article "${editNom}" modifié avec succès !`);
+      }
       if (editingProduct) {
         clearFormState(`edit_product_${editingProduct.id}`);
       }
@@ -653,6 +715,49 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     } catch (err) {
       console.error('Erreur update produit:', err);
       alert('Erreur lors de la mise à jour.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveEditProduct(false);
+  };
+
+  // Déplacement rapide en 1 clic (+ confirmation) : En magasin -> Boutique
+  const handleConfirmPutInBoutique = async () => {
+    if (!productToPutInBoutique) return;
+    const prod = productToPutInBoutique;
+    setIsSaving(true);
+    try {
+      await db.produits.update(prod.id, { en_magasin: false });
+      await queueSyncItem('produits', 'update', prod.id, { en_magasin: false });
+
+      logAction({
+        patron_id: patron.id,
+        action_type: 'modif_stock',
+        description: `Article ${prod.nom} déplacé du magasin vers la boutique`,
+      }).catch(console.error);
+
+      logAuditEvent({
+        boutique_id: patron.id,
+        patron_id: mainStoreId || patron.id,
+        employe_id: null,
+        employe_nom: currentUserName || patron.nom,
+        employe_role: currentUserName && currentUserName !== patron.nom ? 'gerant' : 'patron',
+        action: 'stock_modifie',
+        details: `Déplacé en boutique : ${prod.nom}`,
+      });
+
+      speakFrench(`${prod.nom} est maintenant en boutique.`);
+      setFeedback(`"${prod.nom}" est maintenant en boutique et visible dans Vendre !`);
+      setProductToPutInBoutique(null);
+      stockFetchCache.delete(patron.id);
+      onRefresh();
+    } catch (err) {
+      console.error('Erreur déplacement vers boutique:', err);
+      alert('Erreur lors du déplacement vers la boutique.');
     } finally {
       setIsSaving(false);
     }
@@ -683,10 +788,12 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     }
   };
 
-  // Enregistrer un nouveau produit
-  const handleSaveNewProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newNom.trim()) return;
+  // Enregistrer un nouveau produit (enMagasin=false : Boutique+Vendre, enMagasin=true : En magasin uniquement)
+  const saveNewProduct = async (enMagasin: boolean) => {
+    if (!newNom.trim()) {
+      alert('Le nom du produit est obligatoire.');
+      return;
+    }
     if (!newCategorie.trim()) {
       alert('La catégorie est obligatoire (Ex : Boisson, Vêtement, Cosmétique...).');
       return;
@@ -753,6 +860,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         prix_05: prix05Val,
         prix_025: prix025Val,
         photo_url: finalPhoto,
+        en_magasin: enMagasin,
         created_at: new Date().toISOString(),
       };
 
@@ -775,6 +883,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             prix_05: newProd.prix_05,
             prix_025: newProd.prix_025,
             photo_url: finalPhoto,
+            en_magasin: enMagasin,
             created_at: newProd.created_at,
           },
           patron
@@ -830,8 +939,13 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         });
       }
 
-      speakFrench(`Article ${newProd.nom} ajouté au stock.`);
-      setFeedback(`Article "${newProd.nom}" ajouté avec succès !`);
+      if (enMagasin) {
+        speakFrench(`Article ${newProd.nom} mis en magasin.`);
+        setFeedback(`Article "${newProd.nom}" mis en magasin (visible dans Stock, masqué dans Vendre) !`);
+      } else {
+        speakFrench(`Article ${newProd.nom} ajouté au stock.`);
+        setFeedback(`Article "${newProd.nom}" ajouté avec succès !`);
+      }
       clearFormState('quick_add_product');
       setIsAddingNew(false);
       setNewNom('');
@@ -854,6 +968,11 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     }
   };
 
+  const handleSaveNewProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveNewProduct(false);
+  };
+
   // Rendu d'une carte produit mémoïsée
   const renderProductCard = (p: Produit, isBas: boolean) => (
     <StockProductCard
@@ -862,8 +981,18 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       isBas={isBas}
       onEdit={handleOpenEdit}
       onAdjustQte={handleQuickAdjustQte}
+      onPutInBoutique={(prod) => setProductToPutInBoutique(prod)}
     />
   );
+
+  if (showFournisseurs) {
+    return (
+      <FournisseursScreen
+        patron={patron}
+        onBack={() => setShowFournisseurs(false)}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6 pb-28 select-none relative pt-2">
@@ -953,7 +1082,16 @@ export const StockScreen: React.FC<StockScreenProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row gap-2.5">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 w-full sm:w-auto sm:justify-end">
+          <button
+            type="button"
+            onClick={() => setShowFournisseurs(true)}
+            className="btn min-h-[50px] px-5 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-black text-base inline-flex items-center justify-center gap-2 shadow-lg transition active:scale-95 cursor-pointer border-2 border-white/25"
+          >
+            <BookMarked className="w-5 h-5 stroke-[2.5] text-amber-300" />
+            <span>Fournisseurs</span>
+          </button>
+
           {activeProducts.length > 0 && (
             <button
               type="button"
@@ -1008,6 +1146,49 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         </div>
       </div>
 
+      {/* BARRE DE FILTRES TOUS / BOUTIQUE / EN MAGASIN + RECHERCHE */}
+      {activeProducts.length > 0 && (
+        <div className="bg-white rounded-2xl border-2 border-gray-200 p-3 shadow-xs space-y-2.5">
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                { id: 'tous' as StockVisibilityFilter, label: `Tous (${stockCounts.tous})` },
+                { id: 'boutique' as StockVisibilityFilter, label: `Boutique (${stockCounts.boutique})` },
+                { id: 'magasin' as StockVisibilityFilter, label: `En magasin (${stockCounts.magasin})` },
+              ]
+            ).map((tab) => {
+              const active = stockFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStockFilter(tab.id)}
+                  className={`px-3.5 py-2 rounded-xl font-black text-xs sm:text-sm transition cursor-pointer active:scale-95 ${
+                    active
+                      ? tab.id === 'magasin'
+                        ? 'bg-gray-700 text-white shadow'
+                        : 'bg-emerald-600 text-white shadow'
+                      : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="relative">
+            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Rechercher un article dans le stock..."
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-200 bg-gray-50 text-sm font-bold text-gray-900 focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+        </div>
+      )}
+
       {/* AFFICHAGE DU STOCK OU MESSAGE VIDE */}
       {activeProducts.length === 0 ? (
         <div className="min-h-[50vh] flex flex-col items-center justify-center text-center p-6 sm:p-12 bg-emerald-50/50 border-2 border-dashed border-emerald-300 rounded-3xl my-6 space-y-4 animate-in fade-in">
@@ -1033,6 +1214,23 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             className="text-xl sm:text-2xl md:text-3xl font-black text-[#10B981] hover:underline cursor-pointer transition p-2 max-w-2xl leading-relaxed focus:outline-none"
           >
             📦 Aucun article en stock. Cliquez ici pour enregistrer votre premier article →
+          </button>
+        </div>
+      ) : filteredStockProducts.length === 0 ? (
+        <div className="text-center py-10 p-6 bg-gray-50 rounded-3xl border-2 border-dashed border-gray-300 space-y-2">
+          <Archive className="w-10 h-10 text-gray-400 mx-auto" />
+          <p className="text-base font-black text-gray-700">
+            Aucun article dans ce filtre.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setStockFilter('tous');
+              setSearchQuery('');
+            }}
+            className="text-sm font-black text-emerald-700 hover:underline cursor-pointer"
+          >
+            Afficher tous les articles ({stockCounts.tous})
           </button>
         </div>
       ) : (
@@ -1064,7 +1262,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             {stockNormalProducts.length === 0 ? (
               <div className="text-center py-8 p-4 bg-gray-50 rounded-2xl border border-gray-200">
                 <p className="text-sm font-bold text-gray-500">
-                  Tous les articles actuels sont en alerte stock bas.
+                  Tous les articles affichés sont en alerte stock bas.
                 </p>
               </div>
             ) : (
@@ -1288,23 +1486,40 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 </div>
               </div>
 
-              {/* 2 BOUTONS DU BAS : ENREGISTRER (bleu) & SUPPRIMER ARTICLE (rouge outline) */}
-              <div className="pt-4 border-t border-gray-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* 1. Bouton Enregistrer (bleu) */}
-                <button
-                  type="submit"
-                  disabled={isSaving}
-                  className="btn min-h-[56px] px-6 py-3 rounded-2xl bg-[#0984E3] hover:bg-blue-600 active:scale-95 text-white font-black text-lg inline-flex items-center justify-center gap-2 shadow-lg shadow-blue-500/25 transition"
-                >
-                  <Check className="w-6 h-6 stroke-[3]" />
-                  <span>{isSaving ? 'ENREGISTREMENT...' : 'ENREGISTRER'}</span>
-                </button>
+              {/* BOUTONS DU BAS : ENREGISTRER (bleu -> Boutique), RESTER/REMETTRE EN MAGASIN (gris), SUPPRIMER ARTICLE (rouge outline) */}
+              <div className="pt-4 border-t border-gray-200 space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {/* 1. Bouton Enregistrer (bleu -> visible dans Vendre / Boutique) */}
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="btn min-h-[54px] px-4 py-3 rounded-2xl bg-[#0984E3] hover:bg-blue-600 active:scale-95 text-white font-black text-base inline-flex items-center justify-center gap-2 shadow-lg shadow-blue-500/25 transition cursor-pointer"
+                  >
+                    <Check className="w-5 h-5 stroke-[3]" />
+                    <span>{isSaving ? 'ENREGISTREMENT...' : 'ENREGISTRER'}</span>
+                  </button>
 
-                {/* 2. Bouton Supprimer article (rouge outline avec confirm) */}
+                  {/* 2. Bouton gris : Rester en magasin / Remettre en magasin */}
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => saveEditProduct(true)}
+                    className="btn min-h-[54px] px-4 py-3 rounded-2xl bg-gray-600 hover:bg-gray-700 active:scale-95 text-white font-black text-sm sm:text-base inline-flex items-center justify-center gap-2 shadow-md transition cursor-pointer"
+                  >
+                    <Archive className="w-5 h-5 shrink-0" />
+                    <span>
+                      {isProductEnMagasin(editingProduct)
+                        ? 'Rester en magasin'
+                        : 'Remettre en magasin'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* 3. Bouton Supprimer article (rouge outline avec confirm) */}
                 <button
                   type="button"
                   onClick={() => setProductToDelete(editingProduct)}
-                  className="btn min-h-[56px] px-6 py-3 rounded-2xl border-2 border-[#EF4444] text-[#EF4444] hover:bg-red-50 active:scale-95 font-black text-base inline-flex items-center justify-center gap-2 transition"
+                  className="btn w-full min-h-[50px] px-6 py-2.5 rounded-2xl border-2 border-[#EF4444] text-[#EF4444] hover:bg-red-50 active:scale-95 font-black text-sm sm:text-base inline-flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   <Trash2 className="w-5 h-5 stroke-[2.5]" />
                   <span>SUPPRIMER ARTICLE</span>
@@ -1346,6 +1561,45 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 className="btn min-h-[50px] p-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-black text-sm shadow-md"
               >
                 Oui, Supprimer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CONFIRMATION METTRE EN BOUTIQUE (1 clic depuis la carte Stock) */}
+      {productToPutInBoutique && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm animate-in fade-in">
+          <div className="w-full max-w-md bg-white rounded-3xl p-6 sm:p-8 shadow-2xl border-4 border-emerald-500 text-center space-y-4">
+            <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 mx-auto flex items-center justify-center">
+              <Store className="w-9 h-9 stroke-[2.5]" />
+            </div>
+
+            <h3 className="text-xl sm:text-2xl font-black text-gray-900">
+              METTRE EN BOUTIQUE ?
+            </h3>
+
+            <p className="text-sm font-bold text-gray-600">
+              Déplacer <strong>"{productToPutInBoutique.nom}"</strong> du magasin vers la boutique ? Il deviendra visible et vendable dans <strong>Vendre</strong>.
+            </p>
+
+            <div className="grid grid-cols-2 gap-3 pt-2">
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => setProductToPutInBoutique(null)}
+                className="btn min-h-[50px] p-3 rounded-2xl bg-gray-200 hover:bg-gray-300 text-gray-800 font-black text-sm cursor-pointer"
+              >
+                Annuler
+              </button>
+
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={handleConfirmPutInBoutique}
+                className="btn min-h-[50px] p-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm shadow-md cursor-pointer"
+              >
+                {isSaving ? '...' : 'Oui, mettre'}
               </button>
             </div>
           </div>
@@ -1543,14 +1797,23 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-gray-200">
+              <div className="pt-4 border-t border-gray-200 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="btn w-full min-h-[60px] px-6 py-3 rounded-2xl bg-[#00B894] hover:bg-emerald-600 active:scale-95 text-white font-black text-xl inline-flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition"
+                  className="btn w-full min-h-[56px] px-4 py-3 rounded-2xl bg-[#00B894] hover:bg-emerald-600 active:scale-95 text-white font-black text-base sm:text-lg inline-flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition cursor-pointer"
                 >
-                  <Plus className="w-6 h-6 stroke-[3]" />
-                  <span>{isSaving ? 'ENREGISTREMENT...' : 'ENREGISTRER AU STOCK'}</span>
+                  <Plus className="w-5 h-5 stroke-[3]" />
+                  <span>{isSaving ? 'ENREGISTREMENT...' : 'ENREGISTRER'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => saveNewProduct(true)}
+                  className="btn w-full min-h-[56px] px-4 py-3 rounded-2xl bg-gray-600 hover:bg-gray-700 active:scale-95 text-white font-black text-base inline-flex items-center justify-center gap-2 shadow-md transition cursor-pointer"
+                >
+                  <Archive className="w-5 h-5 shrink-0" />
+                  <span>Mettre en magasin</span>
                 </button>
               </div>
             </form>

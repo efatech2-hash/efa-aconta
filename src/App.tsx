@@ -889,6 +889,7 @@ export default function App() {
                       prix_025: p.prix_025 !== null && p.prix_025 !== undefined && Number(p.prix_025) > 0 ? round2(Number(p.prix_025)) : null,
                       categorie: p.categorie || '',
                       photo_url: p.photo_url || '',
+                      en_magasin: Boolean(p.en_magasin),
                       status: p.status || 'active',
                       is_deleted: Boolean(p.is_deleted),
                       synced: true,
@@ -1936,7 +1937,7 @@ export default function App() {
             />
           )}
           {activeTab === 'mon-abonnement' && currentUser && currentUser.role === 'patron' && patron && <MonAbonnementScreen patron={patron} onBack={() => handleNavigate('home')} onOpenSubscriptionModal={handleOpenSubscriptionModal} onRefreshPatron={() => loadDatabase({ force: true })} />}
-          {activeTab === 'mes-ventes' && currentUser && !isCaissierRole(currentUser.role) && !isGerantRole(currentUser.role) && <MesVentesScreen currentUser={currentUser} ventes={ventes} boutiqueId={getActiveBoutiqueId(patron)} onBack={() => setActiveTab('home')} />}
+          {activeTab === 'mes-ventes' && currentUser && !isCaissierRole(currentUser.role) && !isGerantRole(currentUser.role) && <MesVentesScreen currentUser={currentUser} ventes={ventes} boutiqueId={getActiveBoutiqueId(patron)} nomBoutique={patron.nom_boutique} onBack={() => setActiveTab('home')} />}
           {activeTab === 'mes-boutiques' && currentUser && currentUser.role === 'patron' && (
             <MesBoutiquesScreen
               patron={patron}

@@ -15,6 +15,9 @@ import type {
   BoutiqueRecord,
   Presence,
   AuditLogEntry,
+  Fournisseur,
+  FournisseurLigne,
+  FournisseurRemboursement,
 } from './types';
 
 export class EfaDatabase extends Dexie {
@@ -33,6 +36,9 @@ export class EfaDatabase extends Dexie {
   boutiques!: Table<BoutiqueRecord, string>;
   presences!: Table<Presence, string>;
   auditLogs!: Table<AuditLogEntry, string>;
+  fournisseurs!: Table<Fournisseur, string>;
+  fournisseurLignes!: Table<FournisseurLigne, string>;
+  fournisseurRemboursements!: Table<FournisseurRemboursement, string>;
 
   constructor() {
     super('EfaAcontaV5');
@@ -83,6 +89,26 @@ export class EfaDatabase extends Dexie {
       boutiques: 'id, patron_id, is_active',
       presences: 'id, boutique_id, patron_id, employe_id, date, synced',
       auditLogs: 'id, boutique_id, employe_id, action, created_at, synced',
+    });
+    this.version(7).stores({
+      patrons: 'id, telephone',
+      employes: 'id, patron_id, telephone',
+      produits: 'id, patron_id, nom',
+      ventes: 'id, patron_id, date, synced, vendu_par_id',
+      depenses: 'id, patron_id, date, synced',
+      credits: 'id, patron_id, client_nom, synced',
+      parrainage: 'id, parrain_id, status, lien_code',
+      logsSuppression: 'id, patron_id, vente_id, date',
+      syncQueue: '++id, table_name, action',
+      historiqueActions: 'id, patron_id, employe_id, action_type, created_at',
+      subscriptions: 'id, patron_id, plan, status',
+      appareils: 'id, patron_id, device_id, last_active',
+      boutiques: 'id, patron_id, is_active',
+      presences: 'id, boutique_id, patron_id, employe_id, date, synced',
+      auditLogs: 'id, boutique_id, employe_id, action, created_at, synced',
+      fournisseurs: 'id, boutique_id, patron_id, nom, synced',
+      fournisseurLignes: 'id, fournisseur_id, boutique_id, patron_id, synced',
+      fournisseurRemboursements: 'id, fournisseur_id, boutique_id, patron_id, date, synced',
     });
   }
 }
