@@ -21,7 +21,7 @@ export interface EfaBoutiqueRecord {
   photo_profil?: string;
   patron_photo_url?: string;
   genre?: 'femme' | 'homme';
-  plan: 'essai' | 'populaire' | 'pro';
+  plan: 'essai' | 'populaire' | 'populaire_avance' | 'pro';
   date_fin_essai: string;
   referral_code?: string;
   referred_by?: string | null;
@@ -47,6 +47,7 @@ export const DEVICE_LIMITS: Record<string, number> = {
   trial: 1,
   free: 1,
   populaire: 5,
+  populaire_avance: 6,
   pro: 10,
 };
 
@@ -142,19 +143,35 @@ export function boutiqueToPatron(b: EfaBoutiqueRecord | any, pinClear?: string):
   const amt = Number((b as any).last_payment_amount) || 0;
 
   const isStatusActive = rawStatus === 'active' || rawStatus === 'actif' || rawStatus === '';
+  const isPopulaireAvance =
+    rawPlan === 'populaire_avance' ||
+    rawPlan.includes('populaire_avance') ||
+    rawPlan.includes('pop_avance') ||
+    rawPlan.includes('avance') ||
+    rawPlan.includes('avancé') ||
+    rawPlan.includes('33000') ||
+    (amt === 33000 && !rawPlan.includes('pro')) ||
+    (amt === 3000 && !rawPlan.includes('pro'));
   const isPopulaire =
-    rawPlan === 'populaire' ||
-    rawPlan.includes('populaire') ||
-    rawPlan.includes('16500') ||
-    rawPlan.includes('prolonge');
+    !isPopulaireAvance &&
+    (rawPlan === 'populaire' ||
+      rawPlan.includes('populaire') ||
+      rawPlan.includes('16500') ||
+      rawPlan.includes('prolonge'));
   const isPro =
+    !isPopulaireAvance &&
     !isPopulaire &&
     (rawPlan === 'pro' ||
+      rawPlan.startsWith('pro_') ||
       (rawPlan.includes('pro') && !rawPlan.includes('prolonge')) ||
       amt >= 50000 ||
+      amt === 73000 ||
+      amt === 6100 ||
       (b as any).isProActive === true);
   const effectiveStatus = isPro
     ? 'pro'
+    : isPopulaireAvance
+    ? 'populaire_avance'
     : isPopulaire
     ? 'populaire'
     : rawPlan === 'essai'
@@ -668,16 +685,31 @@ export async function loginBoutique({
         const subEndDate = (centralBtq as any).subscription_end_date || (centralBtq as any).subscription_end || (centralBtq as any).fin_abonnement || centralBtq.date_fin_essai;
 
         const isStatusActive = rawStatus === 'active' || rawStatus === 'actif' || rawStatus === '';
+        const amtCentral = Number((centralBtq as any).last_payment_amount) || 0;
+        const isPopulaireAvance =
+          rawPlan === 'populaire_avance' ||
+          rawPlan.includes('populaire_avance') ||
+          rawPlan.includes('pop_avance') ||
+          rawPlan.includes('avance') ||
+          rawPlan.includes('avancé') ||
+          rawPlan.includes('33000') ||
+          (amtCentral === 33000 && !rawPlan.includes('pro')) ||
+          (amtCentral === 3000 && !rawPlan.includes('pro'));
         const isPopulaire =
-          rawPlan === 'populaire' ||
-          rawPlan.includes('populaire') ||
-          rawPlan.includes('16500') ||
-          rawPlan.includes('prolonge');
+          !isPopulaireAvance &&
+          (rawPlan === 'populaire' ||
+            rawPlan.includes('populaire') ||
+            rawPlan.includes('16500') ||
+            rawPlan.includes('prolonge'));
         const isPro =
+          !isPopulaireAvance &&
           !isPopulaire &&
           (rawPlan === 'pro' ||
+            rawPlan.startsWith('pro_') ||
             (rawPlan.includes('pro') && !rawPlan.includes('prolonge')) ||
-            Number((centralBtq as any).last_payment_amount) >= 50000);
+            amtCentral >= 50000 ||
+            amtCentral === 73000 ||
+            amtCentral === 6100);
         const resolvedGenre: 'homme' | 'femme' =
           remotePatMeta?.genre === 'homme' || (centralBtq as any).genre === 'homme' ? 'homme' : 'femme';
 
@@ -694,7 +726,7 @@ export async function loginBoutique({
           whatsapp_number: (centralBtq as any).whatsapp_number || (centralBtq as any).telephone || '',
           phone_country: remotePatMeta?.phone_country || '+228',
           phone_number: remotePatMeta?.phone_number || '',
-          plan: isPro ? 'pro' : isPopulaire ? 'populaire' : 'essai',
+          plan: isPro ? 'pro' : isPopulaireAvance ? 'populaire_avance' : isPopulaire ? 'populaire' : 'essai',
           date_fin_essai: subEndDate || new Date(Date.now() + 365 * 86400000).toISOString(),
           date_inscription: remotePatMeta?.date_inscription || centralBtq.created_at,
           created_at: centralBtq.created_at || new Date().toISOString(),
@@ -738,16 +770,31 @@ export async function loginBoutique({
           const rawStatus = ((bInfo?.status || bInfo?.statut || '').toLowerCase().trim());
           const subEndDate = bInfo?.subscription_end_date || bInfo?.subscription_end || remotePatron.trial_end_date || remotePatron.subscription_end_date;
           const isStatusActive = rawStatus === 'active' || rawStatus === 'actif' || rawStatus === '';
+          const amtFallback = Number(bInfo?.last_payment_amount) || 0;
+          const isPopulaireAvance =
+            rawPlan === 'populaire_avance' ||
+            rawPlan.includes('populaire_avance') ||
+            rawPlan.includes('pop_avance') ||
+            rawPlan.includes('avance') ||
+            rawPlan.includes('avancé') ||
+            rawPlan.includes('33000') ||
+            (amtFallback === 33000 && !rawPlan.includes('pro')) ||
+            (amtFallback === 3000 && !rawPlan.includes('pro'));
           const isPopulaire =
-            rawPlan === 'populaire' ||
-            rawPlan.includes('populaire') ||
-            rawPlan.includes('16500') ||
-            rawPlan.includes('prolonge');
+            !isPopulaireAvance &&
+            (rawPlan === 'populaire' ||
+              rawPlan.includes('populaire') ||
+              rawPlan.includes('16500') ||
+              rawPlan.includes('prolonge'));
           const isPro =
+            !isPopulaireAvance &&
             !isPopulaire &&
             (rawPlan === 'pro' ||
+              rawPlan.startsWith('pro_') ||
               (rawPlan.includes('pro') && !rawPlan.includes('prolonge')) ||
-              Number(bInfo?.last_payment_amount) >= 50000);
+              amtFallback >= 50000 ||
+              amtFallback === 73000 ||
+              amtFallback === 6100);
 
           boutique = {
             id: remotePatron.id,
@@ -762,7 +809,7 @@ export async function loginBoutique({
             whatsapp_number: remotePatron.phone_full || remotePatron.telephone || '',
             phone_country: remotePatron.phone_country || '+228',
             phone_number: remotePatron.phone_number || '',
-            plan: isPro ? 'pro' : isPopulaire ? 'populaire' : 'essai',
+            plan: isPro ? 'pro' : isPopulaireAvance ? 'populaire_avance' : isPopulaire ? 'populaire' : 'essai',
             date_fin_essai: subEndDate || new Date(Date.now() + 365 * 86400000).toISOString(),
             date_inscription: remotePatron.date_inscription || remotePatron.created_at,
             created_at: remotePatron.created_at || new Date().toISOString(),
@@ -793,7 +840,14 @@ export async function loginBoutique({
           nom_patron: match.nom,
           pin_patron_hash: match.pin_hash,
           pin_code: match.pin_code || match.code_pin,
-          plan: match.subscription_status === 'pro' ? 'pro' : match.subscription_status === 'populaire' ? 'populaire' : 'essai',
+          plan:
+            match.subscription_status === 'pro'
+              ? 'pro'
+              : match.subscription_status === 'populaire_avance'
+              ? 'populaire_avance'
+              : match.subscription_status === 'populaire'
+              ? 'populaire'
+              : 'essai',
           date_fin_essai: match.trial_end_date || new Date(Date.now() + 21 * 86400000).toISOString(),
           created_at: match.created_at,
         };
@@ -873,10 +927,12 @@ export async function loginBoutique({
           success: false,
           limitReached: true,
           error:
-            planKey === 'populaire'
-              ? `Tu as atteint la limite de 5 appareils connectés de l'abonnement Populaire.`
+            planKey === 'populaire_avance'
+              ? `Limite atteinte (6 appareils connectés) pour Populaire Avancé, passez à Boutique Pro Premium (10 appareils).`
+              : planKey === 'populaire'
+              ? `Limite atteinte (5 appareils connectés) pour l'offre Populaire, passez au forfait supérieur.`
               : planKey === 'pro'
-              ? `Tu as atteint la limite de 10 appareils connectés de l'abonnement Pro.`
+              ? `Limite atteinte (10 appareils connectés) pour l'abonnement Boutique Pro Premium.`
               : `Limite atteinte : Essai gratuit = ${maxAllowed} appareil.`,
           limitDetails: {
             plan: planKey,

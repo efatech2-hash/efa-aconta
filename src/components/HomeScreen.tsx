@@ -25,7 +25,8 @@ import {
 import type { Patron, CurrentUser } from '../lib/types';
 import { getAccord, getEmployeRoleLabel, isCaissierRole, isGerantRole } from '../lib/accord';
 import { getRemainingTrialDays, isSubscriptionExpired, hasAccess } from '../lib/checkLimits';
-import { isProActive } from '../lib/mesBoutiques';
+import { isProActive, canUseMultiBoutique } from '../lib/mesBoutiques';
+import { getEffectivePlanSync } from '../lib/checkLimits';
 import { PointageButton } from './PointageButton';
 import { GuideModal } from './GuideModal';
 
@@ -33,7 +34,7 @@ interface HomeScreenProps {
   patron: Patron;
   currentUser: CurrentUser;
   onNavigate: (tab: 'home' | 'vendre' | 'mon-argent' | 'stock' | 'ajouter' | 'employes' | 'ambassadrice' | 'mes-ventes' | 'historique' | 'mes-boutiques') => void;
-  onOpenSubscriptionModal?: (plan?: 'populaire' | 'pro', reason?: string) => void;
+  onOpenSubscriptionModal?: (plan?: 'populaire' | 'populaire_avance' | 'pro', reason?: string) => void;
   onOpenMonAbonnementModal?: () => void;
 }
 
@@ -50,7 +51,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const accord = getAccord(currentUser.genre);
   const remainingTrialDays = getRemainingTrialDays(patron);
   const isPro = isProActive(patron);
-  const currentPlan = (isPro || patron.subscription_status === 'pro') ? 'pro' : (patron.subscription_status || 'trial');
+  const hasMultiBoutique = canUseMultiBoutique(patron);
+  const currentPlan = getEffectivePlanSync(patron);
   const isSubStore = patron.type === 'SUB' || Boolean(patron.parentId);
   const isSubOfPro = Boolean(patron.isSubOfPro || (isSubStore && isPro));
 
@@ -251,8 +253,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           {/* Cartes secondaires pour Patron */}
           {!isSubStore ? (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
-              {/* Carte Mes Boutiques (Pro uniquement, visible sur boutique principale) */}
-              {isPro ? (
+              {/* Carte Mes Boutiques (Populaire Avancé: 2 boutiques max, Pro Premium: 4 boutiques max) */}
+              {hasMultiBoutique ? (
                 <button
                   type="button"
                   onClick={() => onNavigate('mes-boutiques')}
@@ -264,17 +266,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   <div className="flex items-center gap-1">
                     <h4 className="text-base sm:text-lg font-black text-gray-900">Mes Boutiques</h4>
                     <span className="px-1.5 py-0.2 rounded-full bg-purple-200 text-[#6C5CE7] text-[10px] font-black uppercase">
-                      PRO
+                      {isPro ? 'PRO' : 'AVANCÉ'}
                     </span>
                   </div>
                   <p className="text-xs font-bold text-purple-700 mt-0.5">
-                    3 boutiques max
+                    {isPro ? '4 boutiques max' : '2 boutiques max'}
                   </p>
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => onOpenSubscriptionModal?.('pro', 'Débloquez l’option Mes Boutiques avec l’offre Boutique Pro (jusqu’à 3 boutiques)')}
+                  onClick={() =>
+                    onOpenSubscriptionModal?.(
+                      'populaire_avance',
+                      'Débloquez Mes Boutiques avec Populaire Avancé (2 boutiques) ou Boutique Pro Premium (4 boutiques)'
+                    )
+                  }
                   className="p-4 sm:p-5 rounded-3xl bg-gray-50 hover:bg-amber-50/60 border-2 border-gray-200 hover:border-amber-300 text-left transition shadow-sm cursor-pointer"
                 >
                   <div className="w-11 h-11 rounded-2xl bg-gray-200 text-gray-600 flex items-center justify-center mb-2">
@@ -285,7 +292,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     <Lock className="w-3.5 h-3.5 text-amber-600" />
                   </h4>
                   <p className="text-xs font-bold text-amber-700 mt-0.5">
-                    Débloque avec Pro
+                    Avancé / Pro
                   </p>
                 </button>
               )}
@@ -402,17 +409,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   <div className="flex items-center gap-2">
                     <h4 className="font-black text-base sm:text-lg">
                       {currentPlan === 'pro'
-                        ? 'Formule Boutique PRO Active 👑'
+                        ? 'Formule Boutique PRO Premium Active 👑'
+                        : currentPlan === 'populaire_avance'
+                        ? 'Offre Populaire Avancé Active ⭐'
                         : currentPlan === 'populaire'
                         ? 'Offre Populaire Active ⭐'
                         : 'Essai Gratuit 21 Jours 🎁'}
                     </h4>
                     <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black uppercase border border-emerald-400/40">
-                      {currentPlan === 'trial' ? `${remainingTrialDays}j restants` : 'Actif'}
+                      {currentPlan === 'essai' ? `${remainingTrialDays}j restants` : 'Actif'}
                     </span>
                   </div>
                   <p className="text-xs font-bold text-blue-200 mt-0.5">
-                    {currentPlan === 'trial'
+                    {currentPlan === 'essai'
                       ? 'Profitez de toutes les fonctionnalités. Choisissez un forfait avant la fin des 21 jours.'
                       : 'Abonnement officiel validé par EFA ACONTA Togo.'}
                   </p>
@@ -525,36 +534,39 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (isPro) {
+                    if (hasMultiBoutique) {
                       onNavigate('mes-boutiques');
                     } else {
-                      onOpenSubscriptionModal?.('pro', 'Multi-boutique (jusqu\'à 3 boutiques distinctes)');
+                      onOpenSubscriptionModal?.(
+                        'populaire_avance',
+                        "Multi-boutique (2 boutiques avec Populaire Avancé, 4 boutiques avec Boutique Pro Premium)"
+                      );
                     }
                   }}
                   className={`p-4 rounded-2xl border text-left transition flex items-center justify-between group cursor-pointer ${
-                    isPro
+                    hasMultiBoutique
                       ? 'bg-purple-50/60 hover:bg-purple-100 border-purple-200'
                       : 'bg-gray-50 hover:bg-amber-50/60 border-gray-200 hover:border-amber-300'
                   }`}
                 >
                   <div className="flex items-center gap-3">
                     <div className={`w-10 h-10 rounded-xl flex items-center justify-center transition ${
-                      isPro ? 'bg-purple-200 text-[#6C5CE7]' : 'bg-gray-200 group-hover:bg-amber-100 text-gray-600 group-hover:text-amber-800'
+                      hasMultiBoutique ? 'bg-purple-200 text-[#6C5CE7]' : 'bg-gray-200 group-hover:bg-amber-100 text-gray-600 group-hover:text-amber-800'
                     }`}>
                       <Building2 className="w-5 h-5" />
                     </div>
                     <div>
                       <h5 className="font-black text-sm text-gray-800 flex items-center gap-1">
                         <span>Multi-Boutique</span>
-                        {!isPro && <Lock className="w-3.5 h-3.5 text-amber-600" />}
+                        {!hasMultiBoutique && <Lock className="w-3.5 h-3.5 text-amber-600" />}
                       </h5>
                       <p className="text-[11px] font-bold text-gray-500">
-                        {isPro ? 'Gérer mes 3 boutiques' : '2ème & 3ème boutique'}
+                        {isPro ? 'Gérer mes 4 boutiques' : hasMultiBoutique ? 'Gérer mes 2 boutiques' : '2 ou 4 boutiques'}
                       </p>
                     </div>
                   </div>
                   <span className="px-2 py-0.5 rounded-full bg-amber-400 text-amber-950 text-[10px] font-black uppercase shadow-xs">
-                    PRO
+                    {isPro ? 'PRO' : 'AVANCÉ'}
                   </span>
                 </button>
 

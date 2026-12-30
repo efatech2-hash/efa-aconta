@@ -69,6 +69,7 @@ import { MesBoutiquesScreen } from './components/MesBoutiquesScreen';
 import { DeviceStoreSelectModal } from './components/DeviceStoreSelectModal';
 import {
   isProActive,
+  canUseMultiBoutique,
   getOwnerStores,
   getMainStoreId,
   getDeviceStoreInfo,
@@ -143,7 +144,7 @@ export default function App() {
   const [subscriptionModal, setSubscriptionModal] = useState<{
     isOpen: boolean;
     isBlocking: boolean;
-    plan?: 'populaire' | 'pro' | null;
+    plan?: 'populaire' | 'populaire_avance' | 'pro' | null;
     reason?: string;
   }>({
     isOpen: false,
@@ -151,7 +152,7 @@ export default function App() {
     plan: 'populaire',
   });
 
-  const handleOpenSubscriptionModal = (plan?: 'populaire' | 'pro', reason?: string) => {
+  const handleOpenSubscriptionModal = (plan?: 'populaire' | 'populaire_avance' | 'pro', reason?: string) => {
     setSubscriptionModal({
       isOpen: true,
       isBlocking: false,
@@ -314,6 +315,7 @@ export default function App() {
     boutiqueId: '',
     timestamp: 0,
   });
+  const pendingRealtimeTablesRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     currentUserRef.current = currentUser;
   }, [currentUser]);
@@ -358,8 +360,17 @@ export default function App() {
     return () => window.removeEventListener('efa_toast_notif', handleToastEvent);
   }, [showToastBottom]);
 
-  const loadDatabase = useCallback(async (opts?: { force?: boolean }) => {
-    if (isLoadingDatabaseRef.current) return;
+  const loadDatabase = useCallback(async (opts?: { force?: boolean; tables?: string[] }) => {
+    const requestedTables =
+      opts?.tables && opts.tables.length > 0 ? new Set(opts.tables) : null;
+    const isTargetedSync = Boolean(requestedTables);
+    if (isLoadingDatabaseRef.current) {
+      // Mémoriser les tables demandées pendant un chargement en cours afin de ne rien perdre
+      if (requestedTables) {
+        requestedTables.forEach((t) => pendingRealtimeTablesRef.current.add(t));
+      }
+      return;
+    }
     isLoadingDatabaseRef.current = true;
     try {
       // 1. Récupération de l'ID de la boutique courante
@@ -381,13 +392,16 @@ export default function App() {
       let currentPatron: Patron | null =
         patronsList.find((p) => p.id === currentBoutiqueId) || null;
 
-      // 3. Synchronisation distante si en ligne (avec cache court 12s hors force pour navigation instantanée)
+      // 3. Synchronisation distante si en ligne (cache 45s hors force/ciblé pour réduire l'egress Supabase)
       const shouldSyncRemote =
         opts?.force === true ||
+        isTargetedSync ||
         lastRemoteSyncRef.current.boutiqueId !== currentBoutiqueId ||
-        Date.now() - lastRemoteSyncRef.current.timestamp > 12000;
+        Date.now() - lastRemoteSyncRef.current.timestamp > 45000;
+      const shouldSyncBoutiqueMeta =
+        shouldSyncRemote && (!isTargetedSync || Boolean(requestedTables?.has('boutiques')));
 
-      if (shouldSyncRemote && typeof navigator !== 'undefined' && navigator.onLine) {
+      if (shouldSyncBoutiqueMeta && typeof navigator !== 'undefined' && navigator.onLine) {
         try {
           // RÈGLE : Ne vérifie JAMAIS subscription_status dans patrons, elle est toujours à trial.
           // Le vrai PRO est dans boutiques : plan (pro, pro_annuel, populaire) + status = active + subscription_end_date.
@@ -464,25 +478,39 @@ export default function App() {
               Number(row1?.last_payment_amount) || 0,
               Number(row2?.last_payment_amount) || 0
             );
+            const isPopAvance =
+              rawPlan.includes('populaire_avance') ||
+              rawPlan.includes('avance') ||
+              rawPlan.includes('avancé') ||
+              rawPlan.includes('33000') ||
+              (maxAmt === 33000 && !rawPlan.includes('pro'));
             const isPop =
-              rawPlan === 'populaire' ||
-              rawPlan.includes('populaire') ||
-              rawPlan.includes('16500') ||
-              rawPlan.includes('prolonge') ||
-              (maxAmt === 16500 && !rawPlan.includes('pro'));
+              !isPopAvance &&
+              (rawPlan === 'populaire' ||
+                rawPlan.includes('populaire') ||
+                rawPlan.includes('16500') ||
+                rawPlan.includes('prolonge') ||
+                (maxAmt === 16500 && !rawPlan.includes('pro')));
             const isPr =
+              !isPopAvance &&
               !isPop &&
               (rawPlan === 'pro' ||
                 rawPlan.startsWith('pro_') ||
                 (rawPlan.includes('pro') && !rawPlan.includes('prolonge')) ||
                 row1?.isProActive === true ||
                 row2?.isProActive === true ||
-                maxAmt >= 50000);
-            return { isPopulaire: isPop, isPro: isPr, rawPlan: paidCandidate || candidates[0] || 'essai' };
+                maxAmt >= 50000 ||
+                maxAmt === 6100);
+            return {
+              isPopulaireAvance: isPopAvance,
+              isPopulaire: isPop,
+              isPro: isPr,
+              rawPlan: paidCandidate || candidates[0] || 'essai',
+            };
           };
 
           if (bDataRecord) {
-            const { isPopulaire, isPro, rawPlan: bestPlanRaw } = classifyRemotePlan(bDataRecord, remotePatron);
+            const { isPopulaireAvance, isPopulaire, isPro, rawPlan: bestPlanRaw } = classifyRemotePlan(bDataRecord, remotePatron);
             const rawStatus = (bDataRecord.status || bDataRecord.statut || '').toLowerCase().trim();
             const subEndDate = pickLatestDate(
               bDataRecord.subscription_end_date,
@@ -545,9 +573,9 @@ export default function App() {
                 referred_by: freshReferredBy,
                 date_inscription: mainDateInscription,
                 trial_start_date: mainDateInscription,
-                subscription_status: isPro ? 'pro' : isPopulaire ? 'populaire' : converted.subscription_status,
-                current_plan: isPro ? 'pro' : isPopulaire ? 'populaire' : converted.current_plan,
-                forfait: isPopulaire ? 'populaire' : isPro ? bestPlanRaw : converted.forfait,
+                subscription_status: isPro ? 'pro' : isPopulaireAvance ? 'populaire_avance' : isPopulaire ? 'populaire' : converted.subscription_status,
+                current_plan: isPro ? 'pro' : isPopulaireAvance ? 'populaire_avance' : isPopulaire ? 'populaire' : converted.current_plan,
+                forfait: isPopulaireAvance ? 'populaire_avance' : isPopulaire ? 'populaire' : isPro ? bestPlanRaw : converted.forfait,
                 isProActive: isPro,
                 statut: isStatusActive ? 'ACTIF' : currentPatron.statut,
                 subscription_end_date: subEndDate || currentPatron.subscription_end_date,
@@ -568,9 +596,9 @@ export default function App() {
                 referred_by: freshReferredBy,
                 date_inscription: mainDateInscription,
                 trial_start_date: mainDateInscription,
-                subscription_status: isPro ? 'pro' : isPopulaire ? 'populaire' : converted.subscription_status,
-                current_plan: isPro ? 'pro' : isPopulaire ? 'populaire' : converted.current_plan,
-                forfait: isPopulaire ? 'populaire' : isPro ? bestPlanRaw : converted.forfait,
+                subscription_status: isPro ? 'pro' : isPopulaireAvance ? 'populaire_avance' : isPopulaire ? 'populaire' : converted.subscription_status,
+                current_plan: isPro ? 'pro' : isPopulaireAvance ? 'populaire_avance' : isPopulaire ? 'populaire' : converted.current_plan,
+                forfait: isPopulaireAvance ? 'populaire_avance' : isPopulaire ? 'populaire' : isPro ? bestPlanRaw : converted.forfait,
                 subscription_end_date: subEndDate || converted.subscription_end_date,
                 abonnement_expire: subEndDate || converted.abonnement_expire,
                 fin_abonnement: subEndDate || converted.fin_abonnement,
@@ -587,7 +615,7 @@ export default function App() {
             const freshPatronPhoto = remotePatron.photo_url || remotePatron.photo_profil || undefined;
             const freshReferralCode = remotePatron.code_parrainage || remotePatron.referral_code || undefined;
             const mainDateInscription = remotePatron.date_inscription || remotePatron.created_at || currentPatron?.date_inscription;
-            const { isPopulaire: rIsPop, isPro: rIsPro, rawPlan: rRawPlan } = classifyRemotePlan(remotePatron, currentPatron);
+            const { isPopulaireAvance: rIsPopAvance, isPopulaire: rIsPop, isPro: rIsPro, rawPlan: rRawPlan } = classifyRemotePlan(remotePatron, currentPatron);
             const rSubEnd = pickLatestDate(
               remotePatron.subscription_end_date,
               remotePatron.subscription_end,
@@ -596,7 +624,13 @@ export default function App() {
               currentPatron?.subscription_end_date,
               currentPatron?.abonnement_expire
             );
-            const rSubStatus: 'trial' | 'populaire' | 'pro' = rIsPro ? 'pro' : rIsPop ? 'populaire' : 'trial';
+            const rSubStatus: 'trial' | 'populaire' | 'populaire_avance' | 'pro' = rIsPro
+              ? 'pro'
+              : rIsPopAvance
+              ? 'populaire_avance'
+              : rIsPop
+              ? 'populaire'
+              : 'trial';
 
             if (currentPatron) {
               currentPatron = {
@@ -678,15 +712,25 @@ export default function App() {
         const lowStatus = String(currentPatron.subscription_status || '').toLowerCase();
         const lowPlan = String(currentPatron.current_plan || '').toLowerCase();
         const lowForfait = String(currentPatron.forfait || '').toLowerCase();
+        const isPopulaireAvanceActive =
+          lowStatus.includes('populaire_avance') ||
+          lowPlan.includes('populaire_avance') ||
+          lowForfait.includes('populaire_avance') ||
+          lowStatus.includes('avance') ||
+          lowPlan.includes('avance') ||
+          lowForfait.includes('avance') ||
+          lowForfait.includes('33000');
         const isPopulaireActive =
-          lowStatus.includes('populaire') ||
-          lowPlan.includes('populaire') ||
-          lowForfait.includes('populaire') ||
-          lowForfait.includes('16500') ||
-          lowStatus.includes('prolonge') ||
-          lowPlan.includes('prolonge') ||
-          lowForfait.includes('prolonge');
+          !isPopulaireAvanceActive &&
+          (lowStatus.includes('populaire') ||
+            lowPlan.includes('populaire') ||
+            lowForfait.includes('populaire') ||
+            lowForfait.includes('16500') ||
+            lowStatus.includes('prolonge') ||
+            lowPlan.includes('prolonge') ||
+            lowForfait.includes('prolonge'));
         const isProActiveFlag =
+          !isPopulaireAvanceActive &&
           !isPopulaireActive &&
           (currentPatron.isProActive ||
             lowStatus === 'pro' ||
@@ -695,11 +739,16 @@ export default function App() {
             lowPlan.startsWith('pro_') ||
             (lowForfait.includes('pro') && !lowForfait.includes('prolonge')));
 
-        // RÈGLE : Si PRO actif ou POPULAIRE actif, ne JAMAIS forcer trial !
+        // RÈGLE : Si PRO actif, POPULAIRE AVANCÉ actif ou POPULAIRE actif, ne JAMAIS forcer trial !
         if (isProActiveFlag) {
           currentPatron.subscription_status = 'pro';
           currentPatron.current_plan = 'pro';
           currentPatron.isProActive = true;
+          currentPatron.statut = 'ACTIF';
+        } else if (isPopulaireAvanceActive) {
+          currentPatron.subscription_status = 'populaire_avance';
+          currentPatron.current_plan = 'populaire_avance';
+          currentPatron.isProActive = false;
           currentPatron.statut = 'ACTIF';
         } else if (isPopulaireActive) {
           currentPatron.subscription_status = 'populaire';
@@ -775,6 +824,7 @@ export default function App() {
               (currentPatron as any).referred_by_code
             );
 
+            if (shouldSyncBoutiqueMeta) {
             const patronOwnerId = currentPatron.parentId || (currentPatron as any).patron_id;
             if (!isReferredShop && patronOwnerId && patronOwnerId !== currentPatron.id) {
               const { data: parentBtq } = await supabase
@@ -783,23 +833,35 @@ export default function App() {
                 .eq('id', patronOwnerId)
                 .maybeSingle();
               const pParentPlan = (parentBtq?.plan || '').toLowerCase().trim();
+              const isParentBtqPopAvance =
+                Boolean(parentBtq) &&
+                (pParentPlan.includes('populaire_avance') ||
+                  pParentPlan.includes('avance') ||
+                  pParentPlan.includes('avancé') ||
+                  pParentPlan.includes('33000') ||
+                  Number(parentBtq?.last_payment_amount) === 33000);
               const isParentBtqPro =
                 Boolean(parentBtq) &&
+                !isParentBtqPopAvance &&
                 !pParentPlan.includes('populaire') &&
                 !pParentPlan.includes('prolonge') &&
                 !pParentPlan.includes('16500') &&
                 (pParentPlan === 'pro' ||
                   pParentPlan.startsWith('pro_') ||
                   Number(parentBtq?.last_payment_amount) >= 50000 ||
+                  Number(parentBtq?.last_payment_amount) === 6100 ||
                   isProActive(parentBtq as any));
-              if (isParentBtqPro && parentBtq) {
-                currentPatron.subscription_status = 'pro';
-                currentPatron.current_plan = 'pro';
-                currentPatron.isProActive = true;
+              if ((isParentBtqPro || isParentBtqPopAvance) && parentBtq) {
+                currentPatron.subscription_status = isParentBtqPro ? 'pro' : 'populaire_avance';
+                currentPatron.current_plan = isParentBtqPro ? 'pro' : 'populaire_avance';
+                currentPatron.forfait = isParentBtqPro ? parentBtq.plan || 'pro' : 'populaire_avance';
+                currentPatron.isProActive = isParentBtqPro;
                 currentPatron.type = 'SUB';
                 currentPatron.parentId = patronOwnerId;
-                currentPatron.isSubOfPro = true;
-                currentPatron.subBadgeText = 'PRO - Incluse dans Principale';
+                currentPatron.isSubOfPro = isParentBtqPro;
+                currentPatron.subBadgeText = isParentBtqPro
+                  ? 'PRO - Incluse dans Principale'
+                  : 'Populaire Avancé - Incluse dans Principale';
                 currentPatron.subscription_end_date = parentBtq.subscription_end_date || parentBtq.subscription_end;
                 currentPatron.abonnement_expire = parentBtq.subscription_end_date || parentBtq.subscription_end;
                 currentPatron.has_paid_annuel = Boolean(parentBtq.has_paid_annuel);
@@ -815,23 +877,34 @@ export default function App() {
               if (siblings && siblings.length > 1) {
                 const mainSibling = siblings[0];
                 const sibPlan = (mainSibling.plan || '').toLowerCase().trim();
+                const isMainPopAvance =
+                  sibPlan.includes('populaire_avance') ||
+                  sibPlan.includes('avance') ||
+                  sibPlan.includes('avancé') ||
+                  sibPlan.includes('33000') ||
+                  Number(mainSibling.last_payment_amount) === 33000;
                 const isMainPro =
+                  !isMainPopAvance &&
                   !sibPlan.includes('populaire') &&
                   !sibPlan.includes('prolonge') &&
                   !sibPlan.includes('16500') &&
                   (sibPlan === 'pro' ||
                     sibPlan.startsWith('pro_') ||
-                    Number(mainSibling.last_payment_amount) >= 50000);
-                if (isMainPro && mainSibling.id !== currentPatron.id) {
-                  currentPatron.subscription_status = 'pro';
-                  currentPatron.current_plan = 'pro';
-                  currentPatron.isProActive = true;
+                    Number(mainSibling.last_payment_amount) >= 50000 ||
+                    Number(mainSibling.last_payment_amount) === 6100);
+                if ((isMainPro || isMainPopAvance) && mainSibling.id !== currentPatron.id) {
+                  currentPatron.subscription_status = isMainPro ? 'pro' : 'populaire_avance';
+                  currentPatron.current_plan = isMainPro ? 'pro' : 'populaire_avance';
+                  currentPatron.forfait = isMainPro ? mainSibling.plan || 'pro' : 'populaire_avance';
+                  currentPatron.isProActive = isMainPro;
                   currentPatron.type = 'SUB';
                   currentPatron.parentId = mainSibling.id;
                   currentPatron.ownerId = mainSibling.id;
                   currentPatron.patron_id = mainSibling.id;
-                  currentPatron.isSubOfPro = true;
-                  currentPatron.subBadgeText = 'PRO - Incluse dans Principale';
+                  currentPatron.isSubOfPro = isMainPro;
+                  currentPatron.subBadgeText = isMainPro
+                    ? 'PRO - Incluse dans Principale'
+                    : 'Populaire Avancé - Incluse dans Principale';
                   currentPatron.subscription_end_date = mainSibling.subscription_end_date || mainSibling.subscription_end;
                   currentPatron.abonnement_expire = mainSibling.subscription_end_date || mainSibling.subscription_end;
                   currentPatron.has_paid_annuel = Boolean(mainSibling.has_paid_annuel);
@@ -840,13 +913,19 @@ export default function App() {
                 }
               }
             }
+            }
 
             const resolvedMainPatronId = getMainStoreId(currentPatron);
             const btqFilter = currentBoutiqueId && currentBoutiqueId !== currentPatron.id
               ? `boutique_id.eq.${currentBoutiqueId}`
               : `boutique_id.eq.${currentPatron.id},and(boutique_id.is.null,patron_id.eq.${currentPatron.id})`;
 
-            // Exécution parallèle de toutes les requêtes entités Supabase pour accélérer le chargement
+            const wantTable = (t: string) => !isTargetedSync || Boolean(requestedTables?.has(t));
+            const wantStores =
+              shouldSyncBoutiqueMeta && canUseMultiBoutique(currentPatron);
+            const emptyRes = Promise.resolve({ data: null, error: null } as any);
+
+            // Exécution parallèle ciblée (ne télécharge QUE les tables modifiées en Realtime / actions)
             const [
               prodsResult,
               empsResult,
@@ -856,13 +935,25 @@ export default function App() {
               credResult,
               storesResult,
             ] = await Promise.allSettled([
-              supabase.from('produits').select('*').or(btqFilter).order('created_at', { ascending: false }),
-              supabase.from('employes').select('*').or(btqFilter).order('created_at', { ascending: false }),
-              supabase.from('ventes').select('*').eq('boutique_id', currentBoutiqueId),
-              supabase.from('transactions').select('*').eq('boutique_id', currentBoutiqueId),
-              supabase.from('depenses').select('*').eq('boutique_id', currentBoutiqueId),
-              supabase.from('credits').select('*').eq('boutique_id', currentBoutiqueId),
-              getOwnerStores(resolvedMainPatronId),
+              wantTable('produits')
+                ? supabase.from('produits').select('*').or(btqFilter).order('created_at', { ascending: false })
+                : emptyRes,
+              wantTable('employes')
+                ? supabase.from('employes').select('*').or(btqFilter).order('created_at', { ascending: false })
+                : emptyRes,
+              wantTable('ventes')
+                ? supabase.from('ventes').select('*').eq('boutique_id', currentBoutiqueId)
+                : emptyRes,
+              wantTable('transactions')
+                ? supabase.from('transactions').select('*').eq('boutique_id', currentBoutiqueId)
+                : emptyRes,
+              wantTable('depenses')
+                ? supabase.from('depenses').select('*').eq('boutique_id', currentBoutiqueId)
+                : emptyRes,
+              wantTable('credits')
+                ? supabase.from('credits').select('*').eq('boutique_id', currentBoutiqueId)
+                : emptyRes,
+              wantStores ? getOwnerStores(resolvedMainPatronId) : Promise.resolve(null),
             ]);
 
             if (prodsResult.status === 'fulfilled') {
@@ -888,6 +979,7 @@ export default function App() {
                       prix_05: p.prix_05 !== null && p.prix_05 !== undefined && Number(p.prix_05) > 0 ? round2(Number(p.prix_05)) : null,
                       prix_025: p.prix_025 !== null && p.prix_025 !== undefined && Number(p.prix_025) > 0 ? round2(Number(p.prix_025)) : null,
                       categorie: p.categorie || '',
+                      code_barre: p.code_barre ?? null,
                       photo_url: p.photo_url || '',
                       en_magasin: Boolean(p.en_magasin),
                       status: p.status || 'active',
@@ -1062,7 +1154,7 @@ export default function App() {
               }
             }
 
-            if (storesResult.status === 'fulfilled') {
+            if (storesResult.status === 'fulfilled' && Array.isArray(storesResult.value)) {
               const stores = storesResult.value;
               setOwnerStores(stores);
               const currentDev = getDeviceStoreInfo();
@@ -1078,10 +1170,12 @@ export default function App() {
               }
             }
 
-            lastRemoteSyncRef.current = {
-              boutiqueId: currentBoutiqueId,
-              timestamp: Date.now(),
-            };
+            if (!isTargetedSync) {
+              lastRemoteSyncRef.current = {
+                boutiqueId: currentBoutiqueId,
+                timestamp: Date.now(),
+              };
+            }
           } catch (syncErr) {
             console.warn('[App] Erreur sync entités Supabase:', syncErr);
           }
@@ -1201,6 +1295,13 @@ export default function App() {
     } finally {
       isLoadingDatabaseRef.current = false;
       setIsInitializing(false);
+      if (pendingRealtimeTablesRef.current.size > 0) {
+        const queued = Array.from(pendingRealtimeTablesRef.current);
+        pendingRealtimeTablesRef.current.clear();
+        setTimeout(() => {
+          loadDatabase({ tables: queued });
+        }, 250);
+      }
     }
   }, []);
 
@@ -1218,28 +1319,39 @@ export default function App() {
 
   useEffect(() => { loadDatabase({ force: true }); }, [loadDatabase]);
 
-  // Synchronisation automatique en temps réel multi-appareils (Supabase Realtime debounced)
+  // Synchronisation automatique en temps réel multi-appareils :
+  // - Filtrée STRICTEMENT par boutique_id (et id pour boutiques) afin de stopper tout trafic inter-boutiques.
+  // - Debounced (1.5s) et incrémentale : ne recharge QUE la/les table(s) réellement modifiée(s).
   useEffect(() => {
     if (!patron?.id || typeof navigator === 'undefined' || !navigator.onLine) return;
 
+    const activeBtqId = getActiveBoutiqueId(patron) || patron.id;
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleRealtimeReload = () => {
+    const scheduleRealtimeReload = (tableName: string) => {
+      pendingRealtimeTablesRef.current.add(tableName);
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
-        loadDatabase({ force: true });
-      }, 700);
+        const tables = Array.from(pendingRealtimeTablesRef.current);
+        pendingRealtimeTablesRef.current.clear();
+        if (tables.length === 0) return;
+        if (tables.includes('boutiques')) {
+          loadDatabase({ tables: ['boutiques', 'credits', 'ventes', 'transactions', 'depenses'] });
+        } else {
+          loadDatabase({ tables });
+        }
+      }, 1500);
     };
 
+    const btqFilter = `boutique_id=eq.${activeBtqId}`;
     const channel = supabase
-      .channel(`app_realtime_${patron.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, scheduleRealtimeReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'credits' }, scheduleRealtimeReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'historique_actions' }, scheduleRealtimeReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventes' }, scheduleRealtimeReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'produits' }, scheduleRealtimeReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'employes' }, scheduleRealtimeReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'depenses' }, scheduleRealtimeReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'boutiques' }, scheduleRealtimeReload)
+      .channel(`app_realtime_${activeBtqId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions', filter: btqFilter }, () => scheduleRealtimeReload('transactions'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'credits', filter: btqFilter }, () => scheduleRealtimeReload('credits'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventes', filter: btqFilter }, () => scheduleRealtimeReload('ventes'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'produits', filter: btqFilter }, () => scheduleRealtimeReload('produits'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'employes', filter: btqFilter }, () => scheduleRealtimeReload('employes'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'depenses', filter: btqFilter }, () => scheduleRealtimeReload('depenses'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'boutiques', filter: `id=eq.${activeBtqId}` }, () => scheduleRealtimeReload('boutiques'))
       .subscribe();
 
     return () => {
@@ -1252,7 +1364,10 @@ export default function App() {
     const handleOnline = () => {
       setIsOnline(true);
       processSyncQueue().then((res) => {
-        loadDatabase();
+        const isStale = Date.now() - lastRemoteSyncRef.current.timestamp > 45000;
+        if (res.syncedCount > 0 || isStale) {
+          loadDatabase({ force: true });
+        }
         if (res.syncedCount > 0) {
           showToast(`${res.syncedCount} vente(s) hors-ligne synchronisée(s)`, 'success');
         }
@@ -1902,9 +2017,9 @@ export default function App() {
               onBack={() => setActiveTab('home')}
               onGoToStock={currentUser.role === 'patron' || isGerantRole(currentUser.role) ? () => setActiveTab('stock') : undefined}
               onOpenSubscriptionModal={handleOpenSubscriptionModal}
-              onSilentRefresh={() => loadDatabase({ force: true })}
+              onSilentRefresh={() => loadDatabase({ tables: ['produits', 'ventes', 'credits', 'boutiques'] })}
               onSaleCompleted={() => {
-                loadDatabase({ force: true });
+                loadDatabase({ tables: ['produits', 'ventes', 'credits', 'boutiques'] });
                 triggerPostActionPrompt();
               }}
             />
@@ -1918,11 +2033,11 @@ export default function App() {
               credits={credits}
               products={products}
               onBack={() => setActiveTab('home')}
-              onDataRefresh={() => loadDatabase({ force: true })}
+              onDataRefresh={() => loadDatabase({ tables: ['ventes', 'transactions', 'depenses', 'credits', 'boutiques'] })}
             />
           )}
-          {(activeTab === 'stock' || activeTab === 'ajouter') && currentUser && (currentUser.role === 'patron' || isGerantRole(currentUser.role)) && <StockScreen patron={patron} products={products} currentUserName={currentUser.nom} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
-          {activeTab === 'employes' && currentUser && currentUser.role === 'patron' && <EmployesScreen patron={patron} employes={employes} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
+          {(activeTab === 'stock' || activeTab === 'ajouter') && currentUser && (currentUser.role === 'patron' || isGerantRole(currentUser.role)) && <StockScreen patron={patron} products={products} currentUserName={currentUser.nom} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ tables: ['produits'] })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
+          {activeTab === 'employes' && currentUser && currentUser.role === 'patron' && <EmployesScreen patron={patron} employes={employes} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ tables: ['employes'] })} onOpenSubscriptionModal={handleOpenSubscriptionModal} />}
           {activeTab === 'ambassadrice' && currentUser && currentUser.role === 'patron' && <AmbassadriceScreen patron={patron} parrainages={parrainages} onBack={() => setActiveTab('home')} onRefresh={() => loadDatabase({ force: true })} onPreviewInvite={(slug) => setPreviewInviteSlug(slug)} />}
           {activeTab === 'historique' && currentUser && (currentUser.role === 'patron' || isGerantRole(currentUser.role)) && (
             <HistoriqueScreen
@@ -1937,7 +2052,7 @@ export default function App() {
             />
           )}
           {activeTab === 'mon-abonnement' && currentUser && currentUser.role === 'patron' && patron && <MonAbonnementScreen patron={patron} onBack={() => handleNavigate('home')} onOpenSubscriptionModal={handleOpenSubscriptionModal} onRefreshPatron={() => loadDatabase({ force: true })} />}
-          {activeTab === 'mes-ventes' && currentUser && !isCaissierRole(currentUser.role) && !isGerantRole(currentUser.role) && <MesVentesScreen currentUser={currentUser} ventes={ventes} boutiqueId={getActiveBoutiqueId(patron)} nomBoutique={patron.nom_boutique} onBack={() => setActiveTab('home')} />}
+          {activeTab === 'mes-ventes' && currentUser && !isCaissierRole(currentUser.role) && !isGerantRole(currentUser.role) && <MesVentesScreen currentUser={currentUser} ventes={ventes} boutiqueId={getActiveBoutiqueId(patron)} nomBoutique={patron.nom_boutique} boutiqueAdresse={patron.adresse} boutiqueTelephone={patron.telephone} onBack={() => setActiveTab('home')} />}
           {activeTab === 'mes-boutiques' && currentUser && currentUser.role === 'patron' && (
             <MesBoutiquesScreen
               patron={patron}

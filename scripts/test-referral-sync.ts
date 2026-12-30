@@ -21,12 +21,32 @@ async function testReferralSync() {
 
   // 2. Test Annual Plan Eligibility Detection
   console.log('2. Testing Annual Plan criteria for +2 Mois Free...');
+  if (!isAnnualPlan('pro_annuel', 73000, 365)) {
+    console.error('❌ Failed: pro_annuel (73000) should be eligible for +2 mois');
+    process.exit(1);
+  }
   if (!isAnnualPlan('pro_annuel', 90000, 365)) {
-    console.error('❌ Failed: pro_annuel should be eligible for +2 mois');
+    console.error('❌ Failed: legacy pro_annuel (90000) should remain eligible for +2 mois');
+    process.exit(1);
+  }
+  if (!isAnnualPlan('populaire_avance_annuel', 33000, 365)) {
+    console.error('❌ Failed: populaire_avance_annuel (33000) should be eligible for +2 mois');
     process.exit(1);
   }
   if (!isAnnualPlan('populaire', 16500, 365)) {
     console.error('❌ Failed: populaire 1 an (16500) should be eligible for +2 mois');
+    process.exit(1);
+  }
+  if (isAnnualPlan('populaire_mensuel', 1500, 30)) {
+    console.error('❌ Failed: populaire_mensuel (1500) should NOT be eligible for 1-year referral reward');
+    process.exit(1);
+  }
+  if (isAnnualPlan('populaire_avance_mensuel', 3000, 30)) {
+    console.error('❌ Failed: populaire_avance_mensuel (3000) should NOT be eligible for 1-year referral reward');
+    process.exit(1);
+  }
+  if (isAnnualPlan('pro_mensuel', 6100, 30)) {
+    console.error('❌ Failed: pro_mensuel (6100) should NOT be eligible for 1-year referral reward');
     process.exit(1);
   }
   if (isAnnualPlan('pro_6mois', 50000, 180)) {

@@ -19,6 +19,9 @@ import {
   Download,
   Clock,
   ClipboardCheck,
+  ScanBarcode,
+  Receipt,
+  Loader2,
 } from 'lucide-react';
 import type {
   Patron,
@@ -30,13 +33,29 @@ import type {
   Vente,
   Depense,
 } from '../lib/types';
-import { getHistoriqueActions, formatLocalDate, exportHistoriqueCSV } from '../lib/historique';
+import {
+  getHistoriqueActionsPage,
+  getHistoriquePeriodStartIso,
+  formatLocalDate,
+  exportHistoriqueCSV,
+  type HistoriquePeriod,
+} from '../lib/historique';
 import { hasAccess } from '../lib/checkLimits';
 import { BoutonRetour } from './BoutonRetour';
 import { supabase } from '../lib/supabase';
+import { db } from '../lib/db';
 import { getActiveBoutiqueId } from '../lib/deviceAuth';
 import { InventaireView } from './InventaireView';
-import { getEmployeRoleLabel, formatMontantExactFr } from '../lib/accord';
+import { getEmployeRoleLabel, formatMontantExactFr, getAccord } from '../lib/accord';
+import {
+  buildSaleReceiptData,
+  canDownloadSaleReceipt,
+  findSaleByTicketId,
+  type SaleReceiptData,
+} from '../lib/receiptPdf';
+import { ReceiptActionModal } from './ReceiptActionModal';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { extractTicketIdFromScan } from '../lib/barcode';
 
 interface HistoriqueScreenProps {
   patron: Patron;
@@ -48,6 +67,8 @@ interface HistoriqueScreenProps {
   onBack: () => void;
   onOpenSubscriptionModal: (plan?: 'populaire' | 'pro', reason?: string) => void;
 }
+
+const PAGE_SIZE = 100;
 
 export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
   patron,
@@ -62,89 +83,258 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
   const [showInventaire, setShowInventaire] = useState(false);
   const [actions, setActions] = useState<HistoriqueAction[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
 
-  // Filtres
+  // Filtres (par défaut : Aujourd'hui pour rester ultra rapide sur téléphone modeste)
   const [selectedType, setSelectedType] = useState<string>('all');
   const [selectedActor, setSelectedActor] = useState<string>('all');
-  const [selectedPeriod, setSelectedPeriod] = useState<string>('all'); // all, today, 7days, 30days
+  const [selectedPeriod, setSelectedPeriod] = useState<HistoriquePeriod>('today');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Reçu / Facture / Imprimer + Scanner QR reçu
+  const [receiptModalData, setReceiptModalData] = useState<SaleReceiptData | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanFeedback, setScanFeedback] = useState<string | null>(null);
 
   const activeBoutiqueId = getActiveBoutiqueId(patron);
 
-  const loadData = () => {
-    getHistoriqueActions(patron.id, activeBoutiqueId).then((list) => {
-      setActions(list);
-      setIsLoading(false);
+  const loadFirstPage = async (periodToLoad: HistoriquePeriod = selectedPeriod) => {
+    setIsLoading(true);
+    const res = await getHistoriqueActionsPage(patron.id, activeBoutiqueId, {
+      period: periodToLoad,
+      limit: PAGE_SIZE,
+      offset: 0,
     });
+    setActions(res.items);
+    setHasMore(res.hasMore);
+    setIsLoading(false);
   };
 
-  // Charger les actions depuis Supabase / Dexie et écouter en Realtime
-  useEffect(() => {
-    setIsLoading(true);
-    loadData();
+  const handleLoadMore = async () => {
+    if (isLoadingMore || !hasMore) return;
+    setIsLoadingMore(true);
+    const res = await getHistoriqueActionsPage(patron.id, activeBoutiqueId, {
+      period: selectedPeriod,
+      limit: PAGE_SIZE,
+      offset: actions.length,
+    });
+    setActions((prev) => {
+      const seen = new Set(prev.map((a) => a.id));
+      return [...prev, ...res.items.filter((a) => !seen.has(a.id))];
+    });
+    setHasMore(res.hasMore);
+    setIsLoadingMore(false);
+  };
 
-    // Supabase Realtime sur table historique_actions
+  // Charger les actions selon la période et écouter en Realtime
+  useEffect(() => {
+    loadFirstPage(selectedPeriod);
+  }, [patron.id, activeBoutiqueId, selectedPeriod]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleReload = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        loadFirstPage(selectedPeriod);
+      }, 1000);
+    };
+
     const channel = supabase
       .channel(`historique_realtime_${activeBoutiqueId}`)
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'historique_actions' },
-        () => {
-          loadData();
-        }
+        {
+          event: '*',
+          schema: 'public',
+          table: 'historique_actions',
+          filter: `boutique_id=eq.${activeBoutiqueId}`,
+        },
+        scheduleReload
       )
       .subscribe();
 
     return () => {
+      if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
     };
-  }, [patron.id, activeBoutiqueId]);
+  }, [patron.id, activeBoutiqueId, selectedPeriod]);
 
-  // Filtrage
+  // Ouvre le reçu / facture d'une vente (sans aucune limite de 24h)
+  const openSaleReceiptFromSale = async (sale: Vente) => {
+    const actor: CurrentUser = currentUser || {
+      id: patron.id,
+      nom: patron.nom,
+      role: 'patron',
+      genre: patron.genre,
+    };
+    if (!canDownloadSaleReceipt(actor, sale, activeBoutiqueId)) {
+      setScanFeedback("Vous n'avez pas accès à ce reçu.");
+      return;
+    }
+    const localFallbackSale = (await db.ventes.get(sale.id)) || null;
+    const sellerRoleLabel =
+      sale.vendu_par_id === patron.id ? getAccord(sale.vendu_par_genre).titrePatron : 'Vendeur';
+    const data = buildSaleReceiptData(sale, {
+      nomBoutique: patron.nom_boutique || 'MA BOUTIQUE',
+      boutiqueAdresse: patron.adresse,
+      boutiqueTelephone: patron.telephone,
+      allSales: ventes,
+      localFallbackSale,
+      sellerRoleLabel,
+    });
+    setReceiptModalData(data);
+  };
+
+  // Retrouve la vente associée à une ligne d'historique (par ticket_id ou rapprochement sûr date/montant/boutique)
+  const resolveSaleForAction = async (act: HistoriqueAction): Promise<Vente | null> => {
+    const actor: CurrentUser = currentUser || {
+      id: patron.id,
+      nom: patron.nom,
+      role: 'patron',
+      genre: patron.genre,
+    };
+
+    const scopedSales = ventes.filter((v) => {
+      const sameBtq = v.boutique_id ? v.boutique_id === activeBoutiqueId : v.patron_id === activeBoutiqueId;
+      return sameBtq && v.status !== 'supprimée' && !v.is_deleted;
+    });
+
+    if (act.ticket_id) {
+      const direct = scopedSales.find((s) => s.ticket_id === act.ticket_id || s.id === act.ticket_id);
+      if (direct && canDownloadSaleReceipt(actor, direct, activeBoutiqueId)) return direct;
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        const { data } = await supabase
+          .from('ventes')
+          .select('*')
+          .eq('boutique_id', activeBoutiqueId)
+          .eq('ticket_id', act.ticket_id)
+          .limit(5);
+        if (Array.isArray(data) && data.length > 0) {
+          const found = data[0] as Vente;
+          if (canDownloadSaleReceipt(actor, found, activeBoutiqueId)) return found;
+        }
+      }
+      const localByTicket = await db.ventes
+        .filter((s) => (s.ticket_id === act.ticket_id || s.id === act.ticket_id) && (s.boutique_id ? s.boutique_id === activeBoutiqueId : s.patron_id === activeBoutiqueId))
+        .first();
+      if (localByTicket && canDownloadSaleReceipt(actor, localByTicket, activeBoutiqueId)) return localByTicket;
+    }
+
+    // Rapprochement pour anciennes lignes créées avant l'ajout de ticket_id (même boutique, montant proche, date proche < 3 min)
+    const actMs = new Date(act.created_at).getTime();
+    const candidates = scopedSales
+      .filter((s) => {
+        if (!canDownloadSaleReceipt(actor, s, activeBoutiqueId)) return false;
+        const saleMs = new Date(s.date).getTime();
+        if (!Number.isFinite(saleMs) || !Number.isFinite(actMs)) return false;
+        return Math.abs(saleMs - actMs) <= 3 * 60 * 1000;
+      })
+      .sort((a, b) => Math.abs(new Date(a.date).getTime() - actMs) - Math.abs(new Date(b.date).getTime() - actMs));
+
+    if (candidates.length > 0) {
+      if (act.montant !== undefined && act.montant !== null) {
+        const exactAmt = candidates.find((c) => Math.abs((Number(c.montant_total) || 0) - Number(act.montant)) < 1);
+        if (exactAmt) return exactAmt;
+      }
+      return candidates[0];
+    }
+
+    // Fallback en lecture seule depuis la ligne historique (toujours vérifié par boutique)
+    if (act.action_type === 'vente') {
+      const synthetic: Vente = {
+        id: act.ticket_id || act.id,
+        ticket_id: act.ticket_id || act.id,
+        boutique_id: act.boutique_id || activeBoutiqueId,
+        patron_id: act.patron_id,
+        produit_id: '',
+        produit_nom: act.description.replace(/^Vente\s+/i, '').slice(0, 60) || 'Vente',
+        qte: 1,
+        montant_total: Number(act.montant) || 0,
+        est_credit: act.description.toLowerCase().includes('crédit'),
+        reste_a_payer: 0,
+        vendu_par_id: act.employe_id || patron.id,
+        employee_id: act.employe_id || null,
+        vendu_par_nom: act.employe_nom || patron.nom,
+        date: act.created_at,
+        status: 'active',
+        synced: true,
+      };
+      if (canDownloadSaleReceipt(actor, synthetic, activeBoutiqueId)) {
+        return synthetic;
+      }
+    }
+    return null;
+  };
+
+  // Scan QR code d'un ticket -> ouvre directement cet achat (isolation stricte par boutique_id et rôle)
+  const handleQrTicketDetected = async (rawCode: string) => {
+    setScannerOpen(false);
+    setScanFeedback(null);
+    const actor: CurrentUser = currentUser || {
+      id: patron.id,
+      nom: patron.nom,
+      role: 'patron',
+      genre: patron.genre,
+    };
+
+    let found = findSaleByTicketId(rawCode, ventes, actor, activeBoutiqueId);
+    const ticketId = extractTicketIdFromScan(rawCode);
+
+    if (!found && ticketId && typeof navigator !== 'undefined' && navigator.onLine) {
+      const { data } = await supabase
+        .from('ventes')
+        .select('*')
+        .eq('boutique_id', activeBoutiqueId)
+        .eq('ticket_id', ticketId)
+        .limit(5);
+      if (Array.isArray(data) && data.length > 0) {
+        const candidate = data[0] as Vente;
+        if (canDownloadSaleReceipt(actor, candidate, activeBoutiqueId)) {
+          found = candidate;
+        }
+      }
+    }
+
+    if (!found && ticketId) {
+      const localList = await db.ventes
+        .filter((s) => (s.boutique_id ? s.boutique_id === activeBoutiqueId : s.patron_id === activeBoutiqueId))
+        .toArray();
+      found = findSaleByTicketId(rawCode, localList, actor, activeBoutiqueId);
+    }
+
+    if (found) {
+      setSearchQuery(ticketId || '');
+      await openSaleReceiptFromSale(found);
+    } else {
+      setScanFeedback("Ticket introuvable dans cette boutique (ou accès non autorisé).");
+    }
+  };
+
+  // Filtrage côté client (en plus du filtre période serveur)
   const filteredActions = useMemo(() => {
+    const startIso = getHistoriquePeriodStartIso(selectedPeriod);
     return actions.filter((act) => {
-      // 1. Type
       if (selectedType !== 'all' && act.action_type !== selectedType) {
         return false;
       }
-
-      // 2. Acteur (patron ou employé)
       if (selectedActor === 'patron') {
         if (act.employe_id) return false;
       } else if (selectedActor !== 'all') {
         if (act.employe_id !== selectedActor) return false;
       }
-
-      // 3. Période
-      if (selectedPeriod !== 'all') {
-        const actDate = new Date(act.created_at);
-        const now = new Date();
-        if (selectedPeriod === 'today') {
-          if (
-            actDate.getDate() !== now.getDate() ||
-            actDate.getMonth() !== now.getMonth() ||
-            actDate.getFullYear() !== now.getFullYear()
-          ) {
-            return false;
-          }
-        } else if (selectedPeriod === '7days') {
-          const limit7 = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-          if (actDate < limit7) return false;
-        } else if (selectedPeriod === '30days') {
-          const limit30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-          if (actDate < limit30) return false;
-        }
+      if (startIso && act.created_at < startIso) {
+        return false;
       }
-
-      // 4. Recherche texte
       if (searchQuery.trim()) {
         const query = searchQuery.toLowerCase();
         const descMatch = act.description.toLowerCase().includes(query);
         const actorMatch = (act.employe_nom || 'Patron').toLowerCase().includes(query);
         const typeMatch = act.action_type.toLowerCase().includes(query);
-        if (!descMatch && !actorMatch && !typeMatch) return false;
+        const ticketMatch = (act.ticket_id || '').toLowerCase().includes(query);
+        if (!descMatch && !actorMatch && !typeMatch && !ticketMatch) return false;
       }
-
       return true;
     });
   }, [actions, selectedType, selectedActor, selectedPeriod, searchQuery]);
@@ -365,16 +555,30 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* Recherche mot-clé */}
-          <div className="relative">
-            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Rechercher description..."
-              className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-gray-300 text-xs sm:text-sm font-bold text-gray-800 focus:outline-none focus:border-[#6C5CE7]"
-            />
+          {/* Recherche mot-clé + icône discrète scan QR reçu */}
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Rechercher description ou N° ticket..."
+                className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-gray-300 text-xs sm:text-sm font-bold text-gray-800 focus:outline-none focus:border-[#6C5CE7]"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setScanFeedback(null);
+                setScannerOpen(true);
+              }}
+              title="Scanner le QR code d'un ticket"
+              aria-label="Scanner le QR code d'un ticket"
+              className="min-h-[40px] w-[40px] rounded-xl bg-gray-100 hover:bg-gray-200 border border-gray-300 text-gray-700 flex items-center justify-center shrink-0 transition cursor-pointer"
+            >
+              <ScanBarcode className="w-4 h-4" />
+            </button>
           </div>
 
           {/* Type d'action */}
@@ -421,16 +625,32 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
           <div>
             <select
               value={selectedPeriod}
-              onChange={(e) => setSelectedPeriod(e.target.value)}
+              onChange={(e) => setSelectedPeriod(e.target.value as HistoriquePeriod)}
               className="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-xs sm:text-sm font-bold text-gray-800 bg-white focus:outline-none focus:border-[#6C5CE7]"
             >
-              <option value="all">Toutes les dates</option>
               <option value="today">Aujourd'hui</option>
               <option value="7days">7 derniers jours</option>
               <option value="30days">30 derniers jours</option>
+              <option value="3months">3 mois</option>
+              <option value="6months">6 mois</option>
+              <option value="12months">12 mois</option>
+              <option value="all">Toutes les dates</option>
             </select>
           </div>
         </div>
+
+        {scanFeedback && (
+          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold flex items-center justify-between gap-2">
+            <span>{scanFeedback}</span>
+            <button
+              type="button"
+              onClick={() => setScanFeedback(null)}
+              className="underline font-black"
+            >
+              OK
+            </button>
+          </div>
+        )}
       </div>
 
       {/* TABLEAU DES ACTIONS */}
@@ -457,12 +677,14 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
                   <th className="py-3 px-4">Qui</th>
                   <th className="py-3 px-4">Description</th>
                   <th className="py-3 px-4 text-right">Montant</th>
+                  <th className="py-3 px-3 text-center">Reçu</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 font-medium">
                 {filteredActions.map((act) => {
                   const badge = getActionBadge(act.action_type);
                   const isPatronActor = !act.employe_id;
+                  const canShowReceiptBtn = act.action_type === 'vente';
 
                   return (
                     <tr key={act.id} className="hover:bg-gray-50/80 transition">
@@ -518,6 +740,31 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
                           <span className="text-gray-300">-</span>
                         )}
                       </td>
+
+                      {/* Bouton Ticket / Facture / Imprimer / PDF (sans limite de 24h) */}
+                      <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                        {canShowReceiptBtn ? (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const sale = await resolveSaleForAction(act);
+                              if (sale) {
+                                await openSaleReceiptFromSale(sale);
+                              } else {
+                                setScanFeedback("Reçu indisponible pour cette action.");
+                              }
+                            }}
+                            title="Ticket / Facture / Imprimer"
+                            aria-label="Ticket / Facture / Imprimer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0984E3] border border-blue-200 text-xs font-black transition cursor-pointer"
+                          >
+                            <Receipt className="w-3.5 h-3.5" />
+                            <span>Reçu</span>
+                          </button>
+                        ) : (
+                          <span className="text-gray-300">-</span>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
@@ -525,7 +772,36 @@ export const HistoriqueScreen: React.FC<HistoriqueScreenProps> = ({
             </table>
           </div>
         )}
+
+        {/* Pagination : Charger plus (100 par page) */}
+        {hasMore && !isLoading && (
+          <div className="p-4 border-t border-gray-100 flex justify-center">
+            <button
+              type="button"
+              onClick={handleLoadMore}
+              disabled={isLoadingMore}
+              className="min-h-[42px] px-6 py-2 rounded-2xl bg-gray-100 hover:bg-gray-200 disabled:opacity-60 text-gray-800 font-black text-sm flex items-center gap-2 transition cursor-pointer"
+            >
+              {isLoadingMore && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>{isLoadingMore ? 'Chargement...' : 'Charger plus'}</span>
+            </button>
+          </div>
+        )}
       </div>
+
+      <ReceiptActionModal
+        open={receiptModalData !== null}
+        data={receiptModalData}
+        onClose={() => setReceiptModalData(null)}
+      />
+
+      <BarcodeScannerModal
+        open={scannerOpen}
+        title="Scanner le QR d'un reçu"
+        placeholder="Coller le numéro de ticket..."
+        onClose={() => setScannerOpen(false)}
+        onDetected={handleQrTicketDetected}
+      />
     </div>
   );
 };

@@ -3,9 +3,10 @@ import { createClient } from '@supabase/supabase-js';
 const DEFAULT_TARIFS = {
   populaire_mensuel: 1500,
   populaire_annuel: 16500,
-  pro_3mois: 25000,
-  pro_6mois: 50000,
-  pro_1an: 90000,
+  populaire_avance_mensuel: 3000,
+  populaire_avance_annuel: 33000,
+  pro_mensuel: 6100,
+  pro_annuel: 73000,
 };
 
 function sanitizeRow(raw: any) {
@@ -16,9 +17,10 @@ function sanitizeRow(raw: any) {
   return {
     populaire_mensuel: pos(raw?.populaire_mensuel, DEFAULT_TARIFS.populaire_mensuel),
     populaire_annuel: pos(raw?.populaire_annuel, DEFAULT_TARIFS.populaire_annuel),
-    pro_3mois: pos(raw?.pro_3mois, DEFAULT_TARIFS.pro_3mois),
-    pro_6mois: pos(raw?.pro_6mois, DEFAULT_TARIFS.pro_6mois),
-    pro_1an: pos(raw?.pro_1an, DEFAULT_TARIFS.pro_1an),
+    populaire_avance_mensuel: pos(raw?.populaire_avance_mensuel, DEFAULT_TARIFS.populaire_avance_mensuel),
+    populaire_avance_annuel: pos(raw?.populaire_avance_annuel, DEFAULT_TARIFS.populaire_avance_annuel),
+    pro_mensuel: pos(raw?.pro_mensuel, DEFAULT_TARIFS.pro_mensuel),
+    pro_annuel: pos(raw?.pro_annuel, DEFAULT_TARIFS.pro_annuel),
     updated_at: typeof raw?.updated_at === 'string' ? raw.updated_at : null,
   };
 }
@@ -45,7 +47,9 @@ export default async function handler(req: any, res: any) {
     const supabase = createClient(supabaseUrl, supabaseKey);
     const { data, error } = await supabase
       .from('subscription_tarifs')
-      .select('populaire_mensuel, populaire_annuel, pro_3mois, pro_6mois, pro_1an, updated_at')
+      .select(
+        'populaire_mensuel, populaire_annuel, populaire_avance_mensuel, populaire_avance_annuel, pro_mensuel, pro_annuel, updated_at'
+      )
       .eq('id', 'default')
       .maybeSingle();
 

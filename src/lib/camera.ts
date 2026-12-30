@@ -119,6 +119,7 @@ export async function uploadToSupabaseStorageInBackground(
     const { withTimeout } = await import('./supabaseHelper');
     const uploadPromise = supabase.storage.from('efa-photos').upload(filePath, blob, {
       contentType: blob.type || 'image/jpeg',
+      cacheControl: '31536000',
       upsert: true,
     });
     const { error }: any = await withTimeout(uploadPromise, 5000);

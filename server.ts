@@ -185,9 +185,9 @@ export const BACKEND_PLANS: Record<string, PlanConfig> = {
   populaire: {
     name: 'Offre Populaire (1 500 F/mois)',
     maxArticles: 150, // max 150 articles
-    maxEmployes: 7, // max 7 vendeurs PIN
+    maxEmployes: 5, // max 5 employés PIN
     maxAppareils: 5, // max 5 appareils connectés
-    maxBoutiques: 1, // max 1 boutique
+    maxBoutiques: 1, // 1 seule boutique
     hasVocal: false, // BLOCK micro vocal actif
     hasOfficialInvoice: false, // Facture officielle PDF bloquée (réservée Pro)
     hasPrioritySupport: false,
@@ -204,12 +204,34 @@ export const BACKEND_PLANS: Record<string, PlanConfig> = {
       sauvegarde_cloud_auto: true,
     },
   },
+  populaire_avance: {
+    name: 'Offre Populaire Avancé (3 000 F/mois)',
+    maxArticles: 400, // max 400 articles au total sur l'ensemble des boutiques
+    maxEmployes: 7, // max 7 employés PIN au total
+    maxAppareils: 6, // max 6 appareils connectés
+    maxBoutiques: 2, // max 2 boutiques distinctes
+    hasVocal: false, // BLOCK micro vocal actif (réservé Pro Premium)
+    hasOfficialInvoice: false, // Facture officielle PDF bloquée (réservée Pro)
+    hasPrioritySupport: false,
+    hasAdvancedExport: false,
+    features: {
+      voix_efa: true,
+      micro_vocal: false, // BLOQUÉ (Pro uniquement)
+      benefice_caisse: true,
+      recu_whatsapp: true,
+      facture_officielle_pdf: false, // BLOQUÉ
+      export_comptable_avance: false, // BLOQUÉ
+      support_whatsapp_prioritaire: false,
+      historique_illimite: false,
+      sauvegarde_cloud_auto: true,
+    },
+  },
   pro: {
-    name: 'Boutique Pro (50 000 F/6 mois - 90 000 F/an)',
-    maxArticles: 600, // max 600 articles
-    maxEmployes: 15, // max 15 vendeurs PIN
+    name: 'Boutique Pro Premium (6 100 F/mois - 73 000 F/an)',
+    maxArticles: 1000, // max 1 000 articles au total sur l'ensemble des boutiques
+    maxEmployes: 15, // max 15 employés PIN au total
     maxAppareils: 10, // max 10 appareils connectés
-    maxBoutiques: 3, // max 3 boutiques distinctes
+    maxBoutiques: 4, // max 4 boutiques distinctes
     hasVocal: true, // ALLOW Voix EFA + micro vocal
     hasOfficialInvoice: true, // ALLOW reçu + facture officielle PDF
     hasPrioritySupport: true,
@@ -253,9 +275,12 @@ export const BACKEND_PLANS: Record<string, PlanConfig> = {
 // Mémoire cache des appareils connectés
 const activeDevicesMap = new Map<string, Set<string>>();
 
-function normalizeBackendPlan(rawPlan?: string | null): 'trial' | 'free' | 'populaire' | 'pro' | 'expired' {
+function normalizeBackendPlan(rawPlan?: string | null): 'trial' | 'free' | 'populaire' | 'populaire_avance' | 'pro' | 'expired' {
   const s = (rawPlan || '').toLowerCase().trim();
   if (s === 'expired') return 'expired';
+  if (s.includes('populaire_avance') || s.includes('avance') || s.includes('avancé') || s.includes('33000')) {
+    return 'populaire_avance';
+  }
   if (s.includes('populaire') || s.includes('16500') || s.includes('prolonge')) return 'populaire';
   if (s === 'pro' || s.startsWith('pro_') || (s.includes('pro') && !s.includes('prolonge'))) return 'pro';
   if (s === 'free') return 'free';
@@ -335,9 +360,11 @@ export function checkSubscription(
         if (currentCount >= config.maxArticles) {
           const msg =
             plan === 'populaire'
-              ? `Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles.`
+              ? `Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe à Populaire Avancé (400 articles) ou Pro Premium (1 000 articles).`
+              : plan === 'populaire_avance'
+              ? `Tu as atteint la limite de 400 articles au total de l'abonnement Populaire Avancé. Passe en Pro Premium pour aller jusqu'à 1 000 articles.`
               : plan === 'pro'
-              ? `Tu as atteint la limite de 600 articles de l'abonnement Pro.`
+              ? `Tu as atteint la limite de 1 000 articles au total de l'abonnement Boutique Pro Premium.`
               : `Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.`;
           return res.status(403).json({
             error: 'LIMIT_ARTICLES_REACHED',
@@ -345,7 +372,7 @@ export function checkSubscription(
             plan,
             limit: config.maxArticles,
             current: currentCount,
-            upgradePlan: 'pro',
+            upgradePlan: plan === 'populaire' ? 'populaire_avance' : 'pro',
           });
         }
       } else if (action === 'create_vendeur') {
@@ -359,29 +386,37 @@ export function checkSubscription(
         if (currentCount >= config.maxEmployes) {
           const msg =
             plan === 'populaire'
-              ? `Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire.`
+              ? `Tu as atteint la limite de 5 employés de l'abonnement Populaire. Passe à Populaire Avancé (7 employés) ou Pro Premium (15 employés).`
+              : plan === 'populaire_avance'
+              ? `Tu as atteint la limite de 7 employés au total de l'abonnement Populaire Avancé. Passe en Pro Premium pour aller jusqu'à 15 employés.`
               : plan === 'pro'
-              ? `Tu as atteint la limite de 15 vendeurs de l'abonnement Pro.`
-              : `1 vendeur max en essai gratuit. Passez à Populaire (7 vendeurs) ou Boutique Pro (15 vendeurs).`;
+              ? `Tu as atteint la limite de 15 employés de l'abonnement Boutique Pro Premium.`
+              : `1 employé max en essai gratuit. Passez à Populaire (5 employés), Populaire Avancé (7 employés) ou Boutique Pro Premium (15 employés).`;
           return res.status(403).json({
             error: 'LIMIT_EMPLOYEES_REACHED',
             message: msg,
             plan,
             limit: config.maxEmployes,
             current: currentCount,
-            upgradePlan: 'pro',
+            upgradePlan: plan === 'populaire' ? 'populaire_avance' : 'pro',
           });
         }
       } else if (action === 'create_boutique') {
         const currentCount = req.body?.current_count || 1;
         if (currentCount >= config.maxBoutiques) {
+          const msg =
+            plan === 'populaire_avance'
+              ? `Limite de 2 boutiques atteinte avec Populaire Avancé. Passez à Boutique Pro Premium pour gérer jusqu'à 4 boutiques distinctes.`
+              : plan === 'pro'
+              ? `Limite maximale de 4 boutiques distinctes atteinte pour Boutique Pro Premium.`
+              : `Le multi-boutique est réservé à Populaire Avancé (2 boutiques) et Boutique Pro Premium (4 boutiques).`;
           return res.status(403).json({
             error: 'LIMIT_BOUTIQUES_REACHED',
-            message: `Le multi-boutique (jusqu'à 3 boutiques distinctes) est réservé à l'offre Boutique Pro.`,
+            message: msg,
             plan,
             limit: config.maxBoutiques,
             current: currentCount,
-            upgradePlan: 'pro',
+            upgradePlan: plan === 'populaire' ? 'populaire_avance' : 'pro',
           });
         }
       } else if (action === 'login_device') {
@@ -396,8 +431,10 @@ export function checkSubscription(
             const msg =
               plan === 'populaire'
                 ? `Tu as atteint la limite de 5 appareils connectés de l'abonnement Populaire.`
+                : plan === 'populaire_avance'
+                ? `Tu as atteint la limite de 6 appareils connectés de l'abonnement Populaire Avancé.`
                 : plan === 'pro'
-                ? `Tu as atteint la limite de 10 appareils connectés de l'abonnement Pro.`
+                ? `Tu as atteint la limite de 10 appareils connectés de l'abonnement Boutique Pro Premium.`
                 : `Limite de ${config.maxAppareils} appareil atteinte en essai gratuit.`;
             return res.status(403).json({
               error: 'LIMIT_DEVICES_REACHED',
@@ -405,7 +442,7 @@ export function checkSubscription(
               plan,
               limit: config.maxAppareils,
               current: devices.size,
-              upgradePlan: 'pro',
+              upgradePlan: plan === 'populaire' ? 'populaire_avance' : 'pro',
             });
           }
           devices.add(deviceId);
@@ -458,9 +495,11 @@ app.post('/api/subscriptions/check', async (req: Request, res: Response) => {
     const msg = isAllowed
       ? 'OK'
       : plan === 'populaire'
-      ? `Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles.`
+      ? `Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe à Populaire Avancé (400 articles) ou Pro Premium (1 000 articles).`
+      : plan === 'populaire_avance'
+      ? `Tu as atteint la limite de 400 articles au total de l'abonnement Populaire Avancé. Passe en Pro Premium pour aller jusqu'à 1 000 articles.`
       : plan === 'pro'
-      ? `Tu as atteint la limite de 600 articles de l'abonnement Pro.`
+      ? `Tu as atteint la limite de 1 000 articles au total de l'abonnement Boutique Pro Premium.`
       : `Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.`;
     return res.json({
       allowed: isAllowed,
@@ -487,10 +526,12 @@ app.post('/api/subscriptions/check', async (req: Request, res: Response) => {
     const msg = isAllowed
       ? 'OK'
       : plan === 'populaire'
-      ? `Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire.`
+      ? `Tu as atteint la limite de 5 employés de l'abonnement Populaire. Passe à Populaire Avancé (7 employés) ou Pro Premium (15 employés).`
+      : plan === 'populaire_avance'
+      ? `Tu as atteint la limite de 7 employés au total de l'abonnement Populaire Avancé. Passe en Pro Premium pour aller jusqu'à 15 employés.`
       : plan === 'pro'
-      ? `Tu as atteint la limite de 15 vendeurs de l'abonnement Pro.`
-      : `1 vendeur max en essai gratuit. Passez à Populaire (7 vendeurs) ou Boutique Pro (15 vendeurs).`;
+      ? `Tu as atteint la limite de 15 employés de l'abonnement Boutique Pro Premium.`
+      : `1 employé max en essai gratuit. Passez à Populaire (5 employés), Populaire Avancé (7 employés) ou Boutique Pro Premium (15 employés).`;
     return res.json({
       allowed: isAllowed,
       plan,
@@ -507,8 +548,10 @@ app.post('/api/subscriptions/check', async (req: Request, res: Response) => {
       ? 'OK'
       : plan === 'populaire'
       ? `Tu as atteint la limite de 5 appareils connectés de l'abonnement Populaire.`
+      : plan === 'populaire_avance'
+      ? `Tu as atteint la limite de 6 appareils connectés de l'abonnement Populaire Avancé.`
       : plan === 'pro'
-      ? `Tu as atteint la limite de 10 appareils connectés de l'abonnement Pro.`
+      ? `Tu as atteint la limite de 10 appareils connectés de l'abonnement Boutique Pro Premium.`
       : `Limite de ${config.maxAppareils} appareil atteinte en essai gratuit.`;
     return res.json({
       allowed: isAllowed,
@@ -520,11 +563,18 @@ app.post('/api/subscriptions/check', async (req: Request, res: Response) => {
 
   if (action === 'create_boutique') {
     const isAllowed = (current_count || 0) < config.maxBoutiques;
+    const msg = isAllowed
+      ? 'OK'
+      : plan === 'populaire_avance'
+      ? `Limite de 2 boutiques atteinte avec Populaire Avancé. Passez à Boutique Pro Premium (jusqu'à 4 boutiques).`
+      : plan === 'pro'
+      ? `Limite maximale de 4 boutiques atteinte pour Boutique Pro Premium.`
+      : `Multi-boutique réservé à Populaire Avancé (2 boutiques) et Boutique Pro Premium (4 boutiques).`;
     return res.json({
       allowed: isAllowed,
       plan,
       limit: config.maxBoutiques,
-      message: isAllowed ? 'OK' : `Multi-boutique réservé à Boutique Pro (jusqu'à 3 boutiques).`,
+      message: msg,
     });
   }
 
@@ -663,10 +713,15 @@ app.post('/api/webhooks/paiement', async (req: Request, res: Response) => {
     moyen_paiement = 'Mobile Money',
   } = req.body || {};
 
-  if (!patron_id || typeof patron_id !== 'string' || !plan || (plan !== 'populaire' && plan !== 'pro')) {
+  if (
+    !patron_id ||
+    typeof patron_id !== 'string' ||
+    !plan ||
+    (plan !== 'populaire' && plan !== 'populaire_avance' && plan !== 'pro')
+  ) {
     return res.status(400).json({
       error: 'INVALID_PAYLOAD',
-      message: 'patron_id et plan (populaire ou pro) requis.',
+      message: 'patron_id et plan (populaire, populaire_avance ou pro) requis.',
     });
   }
 
@@ -715,12 +770,24 @@ app.post('/api/webhooks/paiement', async (req: Request, res: Response) => {
       .eq('patron_id', patron_id);
 
     // 4. Log dans historique_actions
+    const defaultAmt =
+      plan === 'populaire'
+        ? billing_cycle === 'annuel'
+          ? 16500
+          : 1500
+        : plan === 'populaire_avance'
+        ? billing_cycle === 'annuel'
+          ? 33000
+          : 3000
+        : billing_cycle === 'annuel'
+        ? 73000
+        : 6100;
     await supabase.from('historique_actions').insert({
       id: `hist_pay_${Date.now()}`,
       patron_id,
       action_type: 'abonnement_paiement',
-      description: `Paiement ${montant || ''} F (${moyen_paiement}) validé. Forfait ${config.name} activé jusqu'au ${expiresDate.toLocaleDateString('fr-FR')}. Ref: ${transaction_id || 'AUTO'}`,
-      montant: montant || (plan === 'populaire' ? 1500 : 4999),
+      description: `Paiement ${montant || defaultAmt} F (${moyen_paiement}) validé. Forfait ${config.name} activé jusqu'au ${expiresDate.toLocaleDateString('fr-FR')}. Ref: ${transaction_id || 'AUTO'}`,
+      montant: montant || defaultAmt,
       created_at: now.toISOString(),
     });
 
@@ -935,11 +1002,15 @@ app.post('/api/admin/logout', (req: Request, res: Response) => {
 const DEFAULT_SERVER_TARIFS = {
   populaire_mensuel: 1500,
   populaire_annuel: 16500,
-  pro_3mois: 25000,
-  pro_6mois: 50000,
-  pro_1an: 90000,
+  populaire_avance_mensuel: 3000,
+  populaire_avance_annuel: 33000,
+  pro_mensuel: 6100,
+  pro_annuel: 73000,
 };
 let memoryServerTarifs = { ...DEFAULT_SERVER_TARIFS, updated_at: new Date().toISOString() };
+
+const SERVER_TARIF_SELECT =
+  'populaire_mensuel, populaire_annuel, populaire_avance_mensuel, populaire_avance_annuel, pro_mensuel, pro_annuel, updated_at';
 
 function parsePositiveTarifInt(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === '') return null;
@@ -954,17 +1025,20 @@ app.get('/api/tarifs', async (_req: Request, res: Response) => {
   try {
     const { data, error } = await supabase
       .from('subscription_tarifs')
-      .select('populaire_mensuel, populaire_annuel, pro_3mois, pro_6mois, pro_1an, updated_at')
+      .select(SERVER_TARIF_SELECT)
       .eq('id', 'default')
       .maybeSingle();
     if (!error && data) {
       memoryServerTarifs = {
-        populaire_mensuel: parsePositiveTarifInt(data.populaire_mensuel) ?? memoryServerTarifs.populaire_mensuel,
-        populaire_annuel: parsePositiveTarifInt(data.populaire_annuel) ?? memoryServerTarifs.populaire_annuel,
-        pro_3mois: parsePositiveTarifInt(data.pro_3mois) ?? memoryServerTarifs.pro_3mois,
-        pro_6mois: parsePositiveTarifInt(data.pro_6mois) ?? memoryServerTarifs.pro_6mois,
-        pro_1an: parsePositiveTarifInt(data.pro_1an) ?? memoryServerTarifs.pro_1an,
-        updated_at: data.updated_at || memoryServerTarifs.updated_at,
+        populaire_mensuel: parsePositiveTarifInt((data as any).populaire_mensuel) ?? memoryServerTarifs.populaire_mensuel,
+        populaire_annuel: parsePositiveTarifInt((data as any).populaire_annuel) ?? memoryServerTarifs.populaire_annuel,
+        populaire_avance_mensuel:
+          parsePositiveTarifInt((data as any).populaire_avance_mensuel) ?? memoryServerTarifs.populaire_avance_mensuel,
+        populaire_avance_annuel:
+          parsePositiveTarifInt((data as any).populaire_avance_annuel) ?? memoryServerTarifs.populaire_avance_annuel,
+        pro_mensuel: parsePositiveTarifInt((data as any).pro_mensuel) ?? memoryServerTarifs.pro_mensuel,
+        pro_annuel: parsePositiveTarifInt((data as any).pro_annuel) ?? memoryServerTarifs.pro_annuel,
+        updated_at: (data as any).updated_at || memoryServerTarifs.updated_at,
       };
       return res.json({ success: true, tarifs: memoryServerTarifs, source: 'database' });
     }
@@ -976,11 +1050,24 @@ app.get('/api/admin/tarifs', requireAdminAuth, async (_req: Request, res: Respon
   try {
     const { data, error } = await supabase
       .from('subscription_tarifs')
-      .select('populaire_mensuel, populaire_annuel, pro_3mois, pro_6mois, pro_1an, updated_at')
+      .select(SERVER_TARIF_SELECT)
       .eq('id', 'default')
       .maybeSingle();
     if (!error && data) {
-      return res.json({ success: true, tarifs: data });
+      return res.json({
+        success: true,
+        tarifs: {
+          populaire_mensuel: parsePositiveTarifInt((data as any).populaire_mensuel) ?? DEFAULT_SERVER_TARIFS.populaire_mensuel,
+          populaire_annuel: parsePositiveTarifInt((data as any).populaire_annuel) ?? DEFAULT_SERVER_TARIFS.populaire_annuel,
+          populaire_avance_mensuel:
+            parsePositiveTarifInt((data as any).populaire_avance_mensuel) ?? DEFAULT_SERVER_TARIFS.populaire_avance_mensuel,
+          populaire_avance_annuel:
+            parsePositiveTarifInt((data as any).populaire_avance_annuel) ?? DEFAULT_SERVER_TARIFS.populaire_avance_annuel,
+          pro_mensuel: parsePositiveTarifInt((data as any).pro_mensuel) ?? DEFAULT_SERVER_TARIFS.pro_mensuel,
+          pro_annuel: parsePositiveTarifInt((data as any).pro_annuel) ?? DEFAULT_SERVER_TARIFS.pro_annuel,
+          updated_at: (data as any).updated_at || memoryServerTarifs.updated_at,
+        },
+      });
     }
   } catch {}
   return res.json({ success: true, tarifs: memoryServerTarifs });
@@ -988,7 +1075,14 @@ app.get('/api/admin/tarifs', requireAdminAuth, async (_req: Request, res: Respon
 
 app.put('/api/admin/tarifs', requireAdminAuth, async (req: Request, res: Response) => {
   const body = req.body || {};
-  const keys = ['populaire_mensuel', 'populaire_annuel', 'pro_3mois', 'pro_6mois', 'pro_1an'] as const;
+  const keys = [
+    'populaire_mensuel',
+    'populaire_annuel',
+    'populaire_avance_mensuel',
+    'populaire_avance_annuel',
+    'pro_mensuel',
+    'pro_annuel',
+  ] as const;
   const nextTarifs: Record<string, any> = {
     id: 'default',
     updated_at: new Date().toISOString(),
@@ -1009,9 +1103,10 @@ app.put('/api/admin/tarifs', requireAdminAuth, async (req: Request, res: Respons
   memoryServerTarifs = {
     populaire_mensuel: nextTarifs.populaire_mensuel,
     populaire_annuel: nextTarifs.populaire_annuel,
-    pro_3mois: nextTarifs.pro_3mois,
-    pro_6mois: nextTarifs.pro_6mois,
-    pro_1an: nextTarifs.pro_1an,
+    populaire_avance_mensuel: nextTarifs.populaire_avance_mensuel,
+    populaire_avance_annuel: nextTarifs.populaire_avance_annuel,
+    pro_mensuel: nextTarifs.pro_mensuel,
+    pro_annuel: nextTarifs.pro_annuel,
     updated_at: nextTarifs.updated_at,
   };
 
@@ -1021,7 +1116,7 @@ app.put('/api/admin/tarifs', requireAdminAuth, async (req: Request, res: Respons
       const { data, error } = await supabase
         .from('subscription_tarifs')
         .upsert(nextTarifs, { onConflict: 'id' })
-        .select('populaire_mensuel, populaire_annuel, pro_3mois, pro_6mois, pro_1an, updated_at')
+        .select(SERVER_TARIF_SELECT)
         .single();
       if (!error && data) {
         return res.json({ success: true, message: 'Tarifs mis à jour.', tarifs: data });
@@ -1299,16 +1394,29 @@ app.post('/api/admin/boutiques/activate', requireAdminAuth, async (req: Request,
     const { boutique_id, duration_days, plan, amount } = parsed.data;
     const expiryDate = new Date(Date.now() + duration_days * 24 * 60 * 60 * 1000).toISOString();
     const normalizedPlan = plan.toLowerCase().trim();
+    const isPopulaireAvancePlan =
+      normalizedPlan.includes('populaire_avance') ||
+      normalizedPlan.includes('avance') ||
+      normalizedPlan.includes('avancé') ||
+      normalizedPlan.includes('33000');
     const isProPlan =
+      !isPopulaireAvancePlan &&
       (normalizedPlan === 'pro' || normalizedPlan.startsWith('pro_')) &&
       !normalizedPlan.includes('prolonge') &&
       !normalizedPlan.includes('populaire');
-    const targetStatus = isProPlan ? 'pro' : 'populaire';
+    const targetStatus = isProPlan ? 'pro' : isPopulaireAvancePlan ? 'populaire_avance' : 'populaire';
 
     const isAnnuel =
       !normalizedPlan.includes('6mois') &&
+      !normalizedPlan.includes('3mois') &&
+      !normalizedPlan.includes('mensuel') &&
       !normalizedPlan.includes('prolonge') &&
-      (duration_days >= 360 || normalizedPlan.includes('annuel') || amount === 90000 || amount === 16500);
+      (duration_days >= 360 ||
+        normalizedPlan.includes('annuel') ||
+        amount === 73000 ||
+        amount === 90000 ||
+        amount === 33000 ||
+        amount === 16500);
     const nowIso = new Date().toISOString();
     const paymentId = 'pay_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 6);
     const subId = 'sub_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 6);
@@ -1513,24 +1621,41 @@ app.post('/api/admin/boutiques/activate', requireAdminAuth, async (req: Request,
                 Number(parrainPat?.last_payment_amount) || 0
               );
 
+              const isParrainPopulaireAvance =
+                pRawPlan.includes('populaire_avance') ||
+                pRawPlan.includes('avance') ||
+                pRawPlan.includes('avancé') ||
+                pRawPlan.includes('33000') ||
+                (maxAmt === 33000 && !pRawPlan.includes('pro'));
               const isParrainPopulaire =
-                pRawPlan.includes('populaire') ||
-                pRawPlan.includes('16500') ||
-                pRawPlan.includes('prolonge') ||
-                (maxAmt === 16500 && !pRawPlan.includes('pro'));
+                !isParrainPopulaireAvance &&
+                (pRawPlan.includes('populaire') ||
+                  pRawPlan.includes('16500') ||
+                  pRawPlan.includes('prolonge') ||
+                  (maxAmt === 16500 && !pRawPlan.includes('pro')));
               const isParrainPro =
+                !isParrainPopulaireAvance &&
                 !isParrainPopulaire &&
                 (pRawPlan === 'pro' ||
                   pRawPlan.startsWith('pro_') ||
                   (pRawPlan.includes('pro') && !pRawPlan.includes('prolonge')) ||
-                  maxAmt >= 50000);
+                  maxAmt >= 50000 ||
+                  maxAmt === 6100);
 
-              const preservedParrainPlan = isParrainPopulaire
+              const preservedParrainPlan = isParrainPopulaireAvance
+                ? 'populaire_avance'
+                : isParrainPopulaire
                 ? 'populaire'
                 : isParrainPro
                 ? (paidPlanCandidate && paidPlanCandidate.toLowerCase().includes('pro') ? paidPlanCandidate : 'pro')
                 : 'essai';
-              const preservedSubStatus = isParrainPopulaire ? 'populaire' : isParrainPro ? 'pro' : 'trial';
+              const preservedSubStatus = isParrainPopulaireAvance
+                ? 'populaire_avance'
+                : isParrainPopulaire
+                ? 'populaire'
+                : isParrainPro
+                ? 'pro'
+                : 'trial';
 
               await supabase
                 .from('boutiques')
@@ -1544,7 +1669,7 @@ app.post('/api/admin/boutiques/activate', requireAdminAuth, async (req: Request,
                 })
                 .eq('id', parrainId);
 
-              if (isParrainPro) {
+              if (isParrainPro || isParrainPopulaireAvance) {
                 await supabase
                   .from('boutiques')
                   .update({
@@ -1637,16 +1762,29 @@ app.post('/api/admin/boutiques/prolong', requireAdminAuth, async (req: Request, 
         .maybeSingle();
       const rawPlan = (existingBtq?.plan || '').toLowerCase().trim();
       const amt = Number(existingBtq?.last_payment_amount) || 0;
+      const isExistingAvance =
+        rawPlan.includes('populaire_avance') ||
+        rawPlan.includes('avance') ||
+        rawPlan.includes('avancé') ||
+        rawPlan.includes('33000') ||
+        (amt === 33000 && !rawPlan.includes('pro'));
       const isExistingPro =
+        !isExistingAvance &&
         !rawPlan.includes('populaire') &&
         !rawPlan.includes('prolonge') &&
         !rawPlan.includes('16500') &&
-        (rawPlan === 'pro' || rawPlan.startsWith('pro_') || amt >= 50000);
-      if (isExistingPro) {
+        (rawPlan === 'pro' || rawPlan.startsWith('pro_') || amt >= 50000 || amt === 6100);
+      if (isExistingAvance) {
+        preservedPlan = 'populaire_avance';
+      } else if (isExistingPro) {
         preservedPlan = existingBtq?.plan || 'pro';
       }
     } catch {}
-    const preservedStatus = preservedPlan.toLowerCase().startsWith('pro') ? 'pro' : 'populaire';
+    const preservedStatus = preservedPlan.toLowerCase().includes('avance')
+      ? 'populaire_avance'
+      : preservedPlan.toLowerCase().startsWith('pro')
+      ? 'pro'
+      : 'populaire';
 
     try {
       await supabase

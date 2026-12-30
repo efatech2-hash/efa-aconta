@@ -16,51 +16,114 @@ export interface PlanLimits {
   hasAdvancedExport: boolean;
 }
 
+export type EffectivePlan = 'essai' | 'populaire' | 'populaire_avance' | 'pro';
+
 export interface OfficialPlanLimites {
-  plan: 'essai' | 'populaire' | 'pro';
+  plan: EffectivePlan;
   name: string;
-  maxArticles: number; // 7, 150, 600
-  maxVendeurs: number; // 1, 7, 15
-  maxAppareils: number; // 1, 5, 10
-  maxBoutiques: number; // 1, 1, 3
+  maxArticles: number; // 7, 150, 400, 1000
+  maxVendeurs: number; // 1, 5, 7, 15 (alias historique de maxEmployes)
+  maxAppareils: number; // 1, 5, 6, 10
+  maxBoutiques: number; // 1, 1, 2, 4
+}
+
+/**
+ * Classifie une chaîne de plan / forfait et un montant historique de manière sûre.
+ * RÈGLE CRITIQUE : 'populaire_avance' contient 'populaire', il DOIT toujours être testé AVANT 'populaire'.
+ * Les anciens paiements Pro (25 000 / 50 000 / 90 000 F) restent classés 'pro' avec les nouvelles limites supérieures.
+ */
+export function classifyPlanString(
+  rawPlan?: string | null,
+  lastPaymentAmount?: number | null
+): EffectivePlan {
+  const p = (rawPlan || '').toLowerCase().trim();
+  const amt = Number(lastPaymentAmount) || 0;
+
+  if (
+    p === 'populaire_avance' ||
+    p.includes('populaire_avance') ||
+    p.includes('pop_avance') ||
+    p.includes('avancé') ||
+    p.includes('avance') ||
+    p.includes('33000') ||
+    (amt === 33000 && !p.includes('pro')) ||
+    (amt === 3000 && !p.includes('pro'))
+  ) {
+    return 'populaire_avance';
+  }
+
+  if (
+    p === 'populaire' ||
+    p.includes('populaire') ||
+    p.includes('16500') ||
+    p === 'payant' ||
+    p.includes('prolonge') ||
+    (amt === 16500 && !p.includes('pro'))
+  ) {
+    return 'populaire';
+  }
+
+  if (
+    p === 'pro' ||
+    p.startsWith('pro_') ||
+    (p.includes('pro') && !p.includes('prolonge')) ||
+    p.includes('50000') ||
+    p.includes('90000') ||
+    p.includes('73000') ||
+    p.includes('6100') ||
+    p.includes('6mois') ||
+    p === 'suite_annuel' ||
+    amt >= 50000 ||
+    amt === 25000 ||
+    amt === 73000 ||
+    amt === 6100
+  ) {
+    return 'pro';
+  }
+
+  return 'essai';
 }
 
 /**
  * PLANS OFFICIELS EFA ACONTA - fonction unique getLimites(plan)
- * - ESSAI = 7 articles max, 1 vendeur max, 21 jours depuis date_inscription du patron, 1 boutique, pas de multi-boutique
- * - POPULAIRE 16500 = 150 articles max, 7 vendeurs max, 5 appareils max, 1 boutique
- * - PRO 90000 (ou 50000 / 25000) = 600 articles max, 15 vendeurs max, 10 appareils max, 3 boutiques max
+ * - ESSAI = 7 articles max, 1 employé max, 1 appareil, 1 boutique, 21 jours depuis date_inscription (INCHANGÉ)
+ * - POPULAIRE = 150 articles max, 5 employés max, 5 appareils max, 1 seule boutique
+ * - POPULAIRE AVANCÉ = 400 articles au total, 7 employés au total, 6 appareils max, 2 boutiques max
+ * - BOUTIQUE PRO PREMIUM = 1 000 articles au total, 15 employés au total, 10 appareils max, 4 boutiques max
  */
 export function getLimites(plan?: string | null): OfficialPlanLimites {
-  const p = (plan || '').toLowerCase().trim();
-  if (p === 'populaire' || p.includes('populaire') || p.includes('16500') || p === 'payant' || p.includes('prolonge')) {
+  const effective = classifyPlanString(plan);
+  if (effective === 'populaire_avance') {
+    return {
+      plan: 'populaire_avance',
+      name: 'Populaire Avancé (3 000 F/mois - 33 000 F/an)',
+      maxArticles: 400,
+      maxVendeurs: 7,
+      maxAppareils: 6,
+      maxBoutiques: 2,
+    };
+  }
+  if (effective === 'populaire') {
     return {
       plan: 'populaire',
-      name: 'Offre Populaire (16 500 F/1 an)',
+      name: 'Offre Populaire (1 500 F/mois - 16 500 F/an)',
       maxArticles: 150,
-      maxVendeurs: 7,
+      maxVendeurs: 5,
       maxAppareils: 5,
       maxBoutiques: 1,
     };
   }
-  if (
-    p === 'pro' ||
-    p.includes('pro') ||
-    p.includes('50000') ||
-    p.includes('90000') ||
-    p.includes('6mois') ||
-    p === 'suite_annuel'
-  ) {
+  if (effective === 'pro') {
     return {
       plan: 'pro',
-      name: 'Boutique Pro (90 000 F/1 an)',
-      maxArticles: 600,
+      name: 'Boutique Pro Premium (6 100 F/mois - 73 000 F/an)',
+      maxArticles: 1000,
       maxVendeurs: 15,
       maxAppareils: 10,
-      maxBoutiques: 3,
+      maxBoutiques: 4,
     };
   }
-  // ESSAI 0F/21j par défaut
+  // ESSAI 0F/21j par défaut (INCHANGÉ)
   return {
     plan: 'essai',
     name: 'Essai Gratuit 21 Jours (0 F)',
@@ -97,22 +160,33 @@ export const PLAN_CONFIGS: Record<SubscriptionStatus, PlanLimits> = {
   populaire: {
     name: 'Offre Populaire (1 500 F/mois - 16 500 F/an)',
     maxArticles: 150,
-    maxEmployes: 7,
+    maxEmployes: 5,
     maxAppareils: 5,
     maxBoutiques: 1,
-    hasVocal: false, // BLOQUÉ en Populaire (Réservé Boutique Pro)
-    hasOfficialInvoice: false, // BLOQUÉ en Populaire (Réservé Boutique Pro)
+    hasVocal: false, // BLOQUÉ en Populaire (Réservé Boutique Pro Premium)
+    hasOfficialInvoice: false,
+    hasPrioritySupport: false,
+    hasAdvancedExport: false,
+  },
+  populaire_avance: {
+    name: 'Populaire Avancé (3 000 F/mois - 33 000 F/an)',
+    maxArticles: 400,
+    maxEmployes: 7,
+    maxAppareils: 6,
+    maxBoutiques: 2,
+    hasVocal: false, // BLOQUÉ en Populaire Avancé (Réservé Boutique Pro Premium)
+    hasOfficialInvoice: false,
     hasPrioritySupport: false,
     hasAdvancedExport: false,
   },
   pro: {
-    name: 'Boutique Pro (50 000 F/6 mois - 90 000 F/an)',
-    maxArticles: 600,
+    name: 'Boutique Pro Premium (6 100 F/mois - 73 000 F/an)',
+    maxArticles: 1000,
     maxEmployes: 15,
     maxAppareils: 10,
-    maxBoutiques: 3,
-    hasVocal: true, // DÉBLOQUÉ en Boutique Pro
-    hasOfficialInvoice: true, // DÉBLOQUÉ en Boutique Pro
+    maxBoutiques: 4,
+    hasVocal: true, // DÉBLOQUÉ uniquement en Boutique Pro Premium
+    hasOfficialInvoice: true,
     hasPrioritySupport: true,
     hasAdvancedExport: true,
   },
@@ -130,7 +204,7 @@ export const PLAN_CONFIGS: Record<SubscriptionStatus, PlanLimits> = {
 };
 
 /**
- * Vérifie si le patron a l'offre Boutique Pro active (exclut Populaire!)
+ * Vérifie si le patron a l'offre Boutique Pro Premium active (exclut Populaire et Populaire Avancé!)
  */
 export function isBoutiquePro(patron?: Patron | null): boolean {
   if (!patron) return false;
@@ -142,10 +216,14 @@ export function isBoutiquePro(patron?: Patron | null): boolean {
     status.includes('populaire') ||
     plan.includes('populaire') ||
     forfait.includes('populaire') ||
+    status.includes('avance') ||
+    plan.includes('avance') ||
+    forfait.includes('avance') ||
     status.includes('prolonge') ||
     plan.includes('prolonge') ||
     forfait.includes('prolonge') ||
-    forfait.includes('16500')
+    forfait.includes('16500') ||
+    forfait.includes('33000')
   ) {
     return false;
   }
@@ -162,8 +240,8 @@ export function isBoutiquePro(patron?: Patron | null): boolean {
 }
 
 /**
- * RÈGLE D'OR : Si une boutique du patron est PRO (50 000 F ou 90 000 F), TOUTES ses boutiques sont PRO
- * (Ne jamais confondre POPULAIRE 16500 avec PRO!)
+ * RÈGLE D'OR : Si une boutique du patron est PRO (nouveau ou ancien tarif 25k/50k/90k/6.1k/73k), TOUTES ses boutiques sont PRO
+ * (Ne jamais confondre POPULAIRE 16500 ni POPULAIRE AVANCÉ 33000 avec PRO!)
  */
 export async function isPatronOrAnyBoutiquePro(patron?: Patron | null): Promise<boolean> {
   if (!patron) return false;
@@ -179,12 +257,7 @@ export async function isPatronOrAnyBoutiquePro(patron?: Patron | null): Promise<
         .or(orFilter);
 
       if (btqs && btqs.length > 0) {
-        const found = btqs.some((b) => {
-          const p = (b.plan || '').toLowerCase().trim();
-          const amt = Number(b.last_payment_amount) || 0;
-          if (p.includes('populaire') || p.includes('16500') || p.includes('prolonge')) return false;
-          return p === 'pro' || p.startsWith('pro_') || (p.includes('pro') && !p.includes('prolonge')) || amt >= 50000;
-        });
+        const found = btqs.some((b) => classifyPlanString(b.plan, b.last_payment_amount) === 'pro');
         if (found) {
           patron.isProActive = true;
           patron.subscription_status = 'pro';
@@ -199,16 +272,29 @@ export async function isPatronOrAnyBoutiquePro(patron?: Patron | null): Promise<
 }
 
 /**
- * Détermine le forfait effectif du patron ('essai' | 'populaire' | 'pro')
+ * Détermine le forfait effectif du patron ('essai' | 'populaire' | 'populaire_avance' | 'pro')
  */
-export async function getEffectivePlan(patron?: Patron | null): Promise<'essai' | 'populaire' | 'pro'> {
+export async function getEffectivePlan(patron?: Patron | null): Promise<EffectivePlan> {
   if (!patron) return 'essai';
-  const status = (patron.subscription_status || patron.current_plan || patron.forfait || '').toLowerCase();
-  if (status === 'populaire' || status.includes('populaire') || status.includes('16500') || status.includes('prolonge')) {
-    return 'populaire';
-  }
+  const rawPlan = patron.subscription_status || patron.current_plan || patron.forfait || '';
+  const direct = classifyPlanString(rawPlan, (patron as any).last_payment_amount);
+  if (direct === 'populaire_avance') return 'populaire_avance';
+  if (direct === 'populaire') return 'populaire';
   const isPro = await isPatronOrAnyBoutiquePro(patron);
   if (isPro) return 'pro';
+  return 'essai';
+}
+
+/**
+ * Retourne le plan effectif de manière synchrone à partir des champs du patron
+ */
+export function getEffectivePlanSync(patron?: Patron | null): EffectivePlan {
+  if (!patron) return 'essai';
+  const rawPlan = patron.subscription_status || patron.current_plan || patron.forfait || '';
+  const direct = classifyPlanString(rawPlan, (patron as any).last_payment_amount);
+  if (direct === 'populaire_avance') return 'populaire_avance';
+  if (direct === 'populaire') return 'populaire';
+  if (isBoutiquePro(patron) || patron.isProActive === true) return 'pro';
   return 'essai';
 }
 
@@ -425,15 +511,41 @@ export async function getTotalEmployesCountByPatron(patron: Patron): Promise<num
   }
 }
 
+export function getArticleLimitMessage(plan: EffectivePlan): string {
+  if (plan === 'populaire_avance') {
+    return 'Limite atteinte (400 articles au total sur vos 2 boutiques), passez au forfait Boutique Pro Premium (1 000 articles).';
+  }
+  if (plan === 'populaire') {
+    return 'Limite atteinte (150 articles), passez au forfait Populaire Avancé (400 articles) ou Boutique Pro Premium (1 000 articles).';
+  }
+  if (plan === 'pro') {
+    return "Limite atteinte (1 000 articles au total pour l'abonnement Boutique Pro Premium).";
+  }
+  return 'Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire (150 articles).';
+}
+
+export function getEmployeLimitMessage(plan: EffectivePlan): string {
+  if (plan === 'populaire_avance') {
+    return 'Limite atteinte (7 employés au total sur vos 2 boutiques), passez au forfait Boutique Pro Premium (15 employés).';
+  }
+  if (plan === 'populaire') {
+    return 'Limite atteinte (5 employés), passez au forfait Populaire Avancé (7 employés) ou Boutique Pro Premium (15 employés).';
+  }
+  if (plan === 'pro') {
+    return "Limite atteinte (15 employés au total pour l'abonnement Boutique Pro Premium).";
+  }
+  return '1 employé max en essai gratuit. Passez à Populaire (5 employés), Populaire Avancé (7) ou Boutique Pro Premium (15).';
+}
+
 /**
  * VÉRIFICATION ASYNCHRONE DU QUOTA PRODUITS PARTAGÉ SUR TOUTES LES BOUTIQUES DU PATRON
- * Bloque dès que totalPatron >= maxArticles (y compris si déjà > maxArticles suite à l'ancien bug, sans rien supprimer).
+ * Bloque dès que totalPatron >= maxArticles (sans jamais supprimer l'existant).
  */
 export async function checkCanAddProduct(patron: Patron): Promise<{
   allowed: boolean;
   currentCount: number;
   maxLimit: number;
-  plan: 'essai' | 'populaire' | 'pro';
+  plan: EffectivePlan;
   message?: string;
 }> {
   const plan = await getEffectivePlan(patron);
@@ -441,34 +553,23 @@ export async function checkCanAddProduct(patron: Patron): Promise<{
   const currentCount = await getTotalProductsCountByPatron(patron);
   const allowed = currentCount < limites.maxArticles;
 
-  let message: string | undefined;
-  if (!allowed) {
-    if (plan === 'populaire') {
-      message = `Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles.`;
-    } else if (plan === 'pro') {
-      message = `Tu as atteint la limite de 600 articles de l'abonnement Pro.`;
-    } else {
-      message = `Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.`;
-    }
-  }
-
   return {
     allowed,
     currentCount,
     maxLimit: limites.maxArticles,
     plan,
-    message,
+    message: allowed ? undefined : getArticleLimitMessage(plan),
   };
 }
 
 /**
- * VÉRIFICATION ASYNCHRONE DU QUOTA EMPLOYÉS / VENDEURS TOTAL PAR PATRON_ID (toutes boutiques confondues)
+ * VÉRIFICATION ASYNCHRONE DU QUOTA EMPLOYÉS TOTAL PAR PATRON_ID (toutes boutiques confondues)
  */
 export async function checkCanAddEmploye(patron: Patron): Promise<{
   allowed: boolean;
   currentCount: number;
   maxLimit: number;
-  plan: 'essai' | 'populaire' | 'pro';
+  plan: EffectivePlan;
   message?: string;
 }> {
   const plan = await getEffectivePlan(patron);
@@ -476,23 +577,12 @@ export async function checkCanAddEmploye(patron: Patron): Promise<{
   const currentCount = await getTotalEmployesCountByPatron(patron);
   const allowed = currentCount < limites.maxVendeurs;
 
-  let message: string | undefined;
-  if (!allowed) {
-    if (plan === 'populaire') {
-      message = `Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire.`;
-    } else if (plan === 'pro') {
-      message = `Tu as atteint la limite de 15 vendeurs de l'abonnement Pro.`;
-    } else {
-      message = `1 vendeur max en essai gratuit. Passez à Populaire (7 vendeurs) ou Boutique Pro (15 vendeurs).`;
-    }
-  }
-
   return {
     allowed,
     currentCount,
     maxLimit: limites.maxVendeurs,
     plan,
-    message,
+    message: allowed ? undefined : getEmployeLimitMessage(plan),
   };
 }
 
@@ -549,9 +639,15 @@ export function isSubscriptionExpired(patron?: Patron | null): boolean {
     }
     return false;
   }
-  // Si Populaire actif
+  // Si Populaire ou Populaire Avancé actif
   const status = (patron.subscription_status || patron.current_plan || patron.forfait || '').toLowerCase();
-  if (status === 'populaire' || status.includes('populaire') || status.includes('prolonge')) {
+  if (
+    status === 'populaire' ||
+    status === 'populaire_avance' ||
+    status.includes('populaire') ||
+    status.includes('avance') ||
+    status.includes('prolonge')
+  ) {
     const paidEnd = patron.subscription_end_date || patron.fin_abonnement || patron.abonnement_expire;
     if (paidEnd) {
       const end = new Date(paidEnd);
@@ -588,7 +684,7 @@ export function getRemainingTrialDays(patron?: Patron | null): number {
 export function canAddArticle(patron: Patron | null | undefined, currentCount: number): boolean {
   if (!patron) return false;
   if (isSubscriptionExpired(patron)) return false;
-  const plan = isBoutiquePro(patron) ? 'pro' : (patron.subscription_status || 'essai');
+  const plan = getEffectivePlanSync(patron);
   const limites = getLimites(plan);
   return currentCount < limites.maxArticles;
 }
@@ -597,7 +693,7 @@ export function canAddArticle(patron: Patron | null | undefined, currentCount: n
  * Informations détaillées sur la limite d'articles
  */
 export function getArticleLimitInfo(patron: Patron | null | undefined, currentCount: number) {
-  const plan = isBoutiquePro(patron) ? 'pro' : (patron?.subscription_status || 'essai');
+  const plan = getEffectivePlanSync(patron);
   const limites = getLimites(plan);
   const max = limites.maxArticles;
   const isTrial = limites.plan === 'essai';
@@ -612,35 +708,31 @@ export function getArticleLimitInfo(patron: Patron | null | undefined, currentCo
     status: limites.plan,
     message: allowed
       ? `${remaining} articles restants (quota : ${currentCount}/${max})`
-      : (isTrial
-        ? `Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.`
-        : limites.plan === 'populaire'
-        ? `Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles.`
-        : `Tu as atteint la limite de 600 articles de l'abonnement Pro.`),
+      : getArticleLimitMessage(limites.plan),
   };
 }
 
 /**
- * Vérifie si le patron peut ajouter un nouvel employé / vendeur (synchrone via getLimites)
+ * Vérifie si le patron peut ajouter un nouvel employé (synchrone via getLimites)
  */
 export function canAddEmploye(patron: Patron | null | undefined, currentCount: number): boolean {
   if (!patron) return false;
   if (isSubscriptionExpired(patron)) return false;
-  const plan = isBoutiquePro(patron) ? 'pro' : (patron.subscription_status || 'essai');
+  const plan = getEffectivePlanSync(patron);
   const limites = getLimites(plan);
   return currentCount < limites.maxVendeurs;
 }
 
 /**
- * Alias officiel pour vendeur (exigé par la consigne)
+ * Alias officiel historique pour compatibilité
  */
 export const canAddVendeur = canAddEmploye;
 
 /**
- * Informations détaillées sur la limite de vendeurs
+ * Informations détaillées sur la limite d'employés
  */
 export function getVendeurLimitInfo(patron: Patron | null | undefined, currentCount: number) {
-  const plan = isBoutiquePro(patron) ? 'pro' : (patron?.subscription_status || 'essai');
+  const plan = getEffectivePlanSync(patron);
   const limites = getLimites(plan);
   const max = limites.maxVendeurs;
   const isTrial = limites.plan === 'essai';
@@ -654,12 +746,8 @@ export function getVendeurLimitInfo(patron: Patron | null | undefined, currentCo
     isTrial,
     status: limites.plan,
     message: allowed
-      ? `${remaining} vendeurs restants (quota : ${currentCount}/${max})`
-      : (isTrial
-        ? `1 vendeur max en essai gratuit. Passez à Populaire (7 vendeurs) ou Boutique Pro (15 vendeurs).`
-        : limites.plan === 'populaire'
-        ? `Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire.`
-        : `Tu as atteint la limite de 15 vendeurs de l'abonnement Pro.`),
+      ? `${remaining} employés restants (quota : ${currentCount}/${max})`
+      : getEmployeLimitMessage(limites.plan),
   };
 }
 
@@ -670,17 +758,8 @@ export function canAddAppareil(patron: Patron | null | undefined, currentCount: 
   if (!patron) return false;
   if (isSubscriptionExpired(patron)) return false;
 
-  const isPro = isBoutiquePro(patron) || patron.isProActive === true;
-  const status: SubscriptionStatus = isPro ? 'pro' : (patron.subscription_status || 'trial');
-  const limits: Record<SubscriptionStatus, number> = {
-    free: 1,
-    populaire: 5,
-    pro: 10,
-    trial: 1, // Strict: 1 appareil max en essai gratuit
-    expired: 0,
-  };
-
-  const max = limits[status] ?? (isPro ? 10 : 1);
+  const plan = getEffectivePlanSync(patron);
+  const max = getLimites(plan).maxAppareils;
   return currentCount < max;
 }
 
@@ -691,17 +770,8 @@ export function canAddBoutique(patron: Patron | null | undefined, currentCount: 
   if (!patron) return false;
   if (isSubscriptionExpired(patron)) return false;
 
-  const isPro = isBoutiquePro(patron) || patron.isProActive === true;
-  const status: SubscriptionStatus = isPro ? 'pro' : (patron.subscription_status || 'trial');
-  const limits: Record<SubscriptionStatus, number> = {
-    free: 1,
-    populaire: 1,
-    pro: 3,
-    trial: 1,
-    expired: 0,
-  };
-
-  const max = limits[status] ?? (isPro ? 3 : 1);
+  const plan = getEffectivePlanSync(patron);
+  const max = getLimites(plan).maxBoutiques;
   return currentCount < max;
 }
 
@@ -802,6 +872,8 @@ export async function getSubscriptionUsage(patron: Patron | null | undefined) {
     ? 'expired'
     : effPlan === 'pro'
     ? 'pro'
+    : effPlan === 'populaire_avance'
+    ? 'populaire_avance'
     : effPlan === 'populaire'
     ? 'populaire'
     : (patron.subscription_status || 'trial');
@@ -867,7 +939,7 @@ export async function getSubscriptionUsage(patron: Patron | null | undefined) {
  */
 export async function activateSubscription(
   patron: Patron,
-  newPlan: 'populaire' | 'pro',
+  newPlan: 'populaire' | 'populaire_avance' | 'pro',
   billingCycle: 'mensuel' | 'annuel' = 'mensuel'
 ): Promise<{ success: boolean; expiresAt: string; message: string }> {
   const daysToAdd = billingCycle === 'annuel' ? 365 : 30;
@@ -879,17 +951,7 @@ export async function activateSubscription(
 
   // 1. Mettre à jour l'objet patron en local Dexie
   const isPro = newPlan === 'pro';
-  const updatedPatron: Patron = {
-    ...patron,
-    subscription_status: newPlan,
-    current_plan: newPlan,
-    subscription_end_date: expiresAt,
-    abonnement_expire: expiresAt,
-    isProActive: isPro,
-    proExpiresAt: isPro ? expiresAt : patron.proExpiresAt,
-    maxBoutiques: isPro ? 3 : 1,
-    type: patron.type || 'MAIN',
-  };
+  const isMultiStore = newPlan === 'pro' || newPlan === 'populaire_avance';
 
   await db.patrons.update(patron.id, {
     subscription_status: newPlan,
@@ -898,7 +960,7 @@ export async function activateSubscription(
     abonnement_expire: expiresAt,
     isProActive: isPro,
     proExpiresAt: isPro ? expiresAt : patron.proExpiresAt,
-    maxBoutiques: isPro ? 3 : 1,
+    maxBoutiques: config.maxBoutiques,
     type: patron.type || 'MAIN',
   });
 
@@ -944,7 +1006,18 @@ export async function activateSubscription(
   try {
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       const isAnnual = billingCycle === 'annuel';
-      const paymentAmount = newPlan === 'pro' ? (isAnnual ? 90000 : 50000) : 16500;
+      const paymentAmount =
+        newPlan === 'pro'
+          ? isAnnual
+            ? 73000
+            : 6100
+          : newPlan === 'populaire_avance'
+          ? isAnnual
+            ? 33000
+            : 3000
+          : isAnnual
+          ? 16500
+          : 1500;
       await supabase
         .from('boutiques')
         .update({
@@ -959,12 +1032,12 @@ export async function activateSubscription(
         })
         .eq('id', patron.id);
 
-      // Si Pro, les sous-boutiques héritent du même plan et expiration
-      if (newPlan === 'pro') {
+      // Si multi-boutique (Pro ou Populaire Avancé), les sous-boutiques héritent du même plan et expiration
+      if (isMultiStore) {
         await supabase
           .from('boutiques')
           .update({
-            plan: 'pro',
+            plan: newPlan,
             status: 'active',
             is_active: true,
             has_paid_annuel: isAnnual,

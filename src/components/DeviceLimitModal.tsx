@@ -10,7 +10,7 @@ interface DeviceLimitModalProps {
   activeCount: number;
   maxAllowed: number;
   activeDevices?: EfaDeviceRecord[];
-  onUpgrade?: (targetPlan: 'populaire' | 'pro') => void;
+  onUpgrade?: (targetPlan: 'populaire' | 'populaire_avance' | 'pro') => void;
   onDisconnectDevice?: (deviceId: string) => Promise<void>;
 }
 
@@ -33,7 +33,14 @@ export const DeviceLimitModal: React.FC<DeviceLimitModalProps> = ({
 
   if (!isOpen) return null;
 
-  const planLabel = plan === 'pro' ? 'Boutique Pro' : plan === 'populaire' ? 'Populaire' : 'Essai';
+  const planLabel =
+    plan === 'pro'
+      ? 'Boutique Pro Premium'
+      : plan === 'populaire_avance'
+      ? 'Populaire Avancé'
+      : plan === 'populaire'
+      ? 'Populaire'
+      : 'Essai';
   const whatsappUrl = `https://wa.me/22896100972?text=${encodeURIComponent(
     `Bonjour EFA, j'ai atteint la limite d'appareils (${maxAllowed} max) pour ma boutique et je souhaite passer à un forfait supérieur.`
   )}`;
@@ -76,8 +83,10 @@ export const DeviceLimitModal: React.FC<DeviceLimitModalProps> = ({
           <p className="text-xs sm:text-sm font-semibold text-amber-900/90 leading-relaxed">
             {plan === 'populaire'
               ? `Tu as atteint la limite de 5 appareils connectés de l'abonnement Populaire.`
+              : plan === 'populaire_avance'
+              ? `Tu as atteint la limite de 6 appareils connectés de l'abonnement Populaire Avancé.`
               : plan === 'pro'
-              ? `Tu as atteint la limite de 10 appareils connectés de l'abonnement Pro.`
+              ? `Tu as atteint la limite de 10 appareils connectés de l'abonnement Boutique Pro Premium.`
               : `Votre boutique utilise déjà ${activeCount} appareil${activeCount > 1 ? 's' : ''} sur les ${maxAllowed} autorisé${maxAllowed > 1 ? 's' : ''}. Pour connecter ce nouveau téléphone ou tablette, passez à l'offre supérieure.`}
           </p>
         </div>
@@ -88,7 +97,7 @@ export const DeviceLimitModal: React.FC<DeviceLimitModalProps> = ({
             Augmenter la limite d'appareils :
           </h4>
 
-          {plan !== 'populaire' && plan !== 'pro' && (
+          {plan !== 'populaire' && plan !== 'populaire_avance' && plan !== 'pro' && (
             <div className="p-4 rounded-2xl bg-blue-50 border-2 border-blue-300 flex items-center justify-between gap-3 shadow-xs">
               <div>
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-black uppercase mb-1">
@@ -96,15 +105,40 @@ export const DeviceLimitModal: React.FC<DeviceLimitModalProps> = ({
                 </div>
                 <h5 className="font-black text-base text-blue-950">Forfait Populaire</h5>
                 <p className="text-xs font-bold text-blue-800">
-                  📱 Jusqu'à <strong>5 appareils</strong> connectés • 7 vendeurs
+                  📱 Jusqu'à <strong>5 appareils</strong> • 5 employés • 1 boutique
                 </p>
-                <div className="text-xs font-black text-[#0A53FF] mt-0.5">{formatTarifFcfa(tarifs.populaire_mensuel)} CFA / mois</div>
+                <div className="text-xs font-black text-[#0A53FF] mt-0.5">{formatTarifFcfa(tarifs.populaire_mensuel)} / mois</div>
               </div>
               {onUpgrade ? (
                 <button
                   type="button"
                   onClick={() => onUpgrade('populaire')}
-                  className="px-4 py-2.5 rounded-xl bg-[#0A53FF] hover:bg-blue-700 active:scale-95 text-white font-black text-xs shadow-md shrink-0 flex items-center gap-1"
+                  className="px-4 py-2.5 rounded-xl bg-[#0A53FF] hover:bg-blue-700 active:scale-95 text-white font-black text-xs shadow-md shrink-0 flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Choisir</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              ) : null}
+            </div>
+          )}
+
+          {plan !== 'populaire_avance' && plan !== 'pro' && (
+            <div className="p-4 rounded-2xl bg-indigo-50 border-2 border-indigo-300 flex items-center justify-between gap-3 shadow-xs">
+              <div>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-black uppercase mb-1">
+                  2 Boutiques
+                </div>
+                <h5 className="font-black text-base text-indigo-950">Populaire Avancé</h5>
+                <p className="text-xs font-bold text-indigo-900">
+                  📱 Jusqu'à <strong>6 appareils</strong> • 7 employés • 2 boutiques
+                </p>
+                <div className="text-xs font-black text-indigo-700 mt-0.5">{formatTarifFcfa(tarifs.populaire_avance_mensuel)} / mois</div>
+              </div>
+              {onUpgrade ? (
+                <button
+                  type="button"
+                  onClick={() => onUpgrade('populaire_avance')}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-black text-xs shadow-md shrink-0 flex items-center gap-1 cursor-pointer"
                 >
                   <span>Choisir</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -120,17 +154,17 @@ export const DeviceLimitModal: React.FC<DeviceLimitModalProps> = ({
                   <Crown className="w-3 h-3" />
                   <span>Premium</span>
                 </div>
-                <h5 className="font-black text-base text-amber-950">Boutique PRO</h5>
+                <h5 className="font-black text-base text-amber-950">Boutique PRO PREMIUM</h5>
                 <p className="text-xs font-bold text-amber-900">
-                  📱 Jusqu'à <strong>10 appareils</strong> connectés • 15 vendeurs
+                  📱 Jusqu'à <strong>10 appareils</strong> • 15 employés • 4 boutiques
                 </p>
-                <div className="text-xs font-black text-amber-900 mt-0.5">{formatTarifFcfa(tarifs.pro_6mois)} CFA / 6 mois</div>
+                <div className="text-xs font-black text-amber-900 mt-0.5">{formatTarifFcfa(tarifs.pro_mensuel)} / mois</div>
               </div>
               {onUpgrade ? (
                 <button
                   type="button"
                   onClick={() => onUpgrade('pro')}
-                  className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-amber-950 font-black text-xs shadow-md shrink-0 flex items-center gap-1"
+                  className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-amber-950 font-black text-xs shadow-md shrink-0 flex items-center gap-1 cursor-pointer"
                 >
                   <span>Choisir</span>
                   <ArrowRight className="w-3.5 h-3.5" />

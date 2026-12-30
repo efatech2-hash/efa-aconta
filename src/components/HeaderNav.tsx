@@ -16,7 +16,7 @@ import {
 import type { Patron, CurrentUser } from '../lib/types';
 import { getAccord, getEmployeRoleLabel } from '../lib/accord';
 import { useVoice } from '../lib/VoiceContext';
-import { isProActive } from '../lib/mesBoutiques';
+import { isProActive, canUseMultiBoutique } from '../lib/mesBoutiques';
 import { usePWAInstall } from '../lib/usePWAInstall';
 import { PWAInstallButton, PWAInstallGuideModal } from './PWAInstallButton';
 
@@ -115,6 +115,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   const accord = getAccord(currentUser.genre);
   const isSubStore = patron.type === 'SUB' || Boolean(patron.parentId);
   const isPro = isProActive(patron);
+  const hasMultiBoutique = canUseMultiBoutique(patron);
   const isSubOfPro = Boolean(patron.isSubOfPro || (isSubStore && isPro));
 
   // Bienvenue Patron / Bienvenue Patronne dynamique selon patrons.genre (jamais en dur)
@@ -522,20 +523,20 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
                 type="button"
                 onClick={() => {
                   setIsMobileMenuOpen(false);
-                  if (isPro) {
+                  if (hasMultiBoutique) {
                     onNavigate('mes-boutiques');
                   } else {
                     onOpenMonAbonnementModal?.();
                   }
                 }}
                 className={`w-full py-3 px-4 rounded-2xl border-2 font-black text-xs sm:text-sm flex items-center justify-between transition active:scale-98 cursor-pointer ${
-                  isPro
+                  hasMultiBoutique
                     ? 'bg-purple-50 hover:bg-purple-100 border-purple-300 text-purple-950'
                     : 'bg-gray-50 hover:bg-gray-100 border-gray-200 text-gray-500'
                 }`}
               >
                 <div className="flex items-center gap-3">
-                  <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${isPro ? 'bg-purple-200 text-[#6C5CE7]' : 'bg-gray-200 text-gray-500'}`}>
+                  <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${hasMultiBoutique ? 'bg-purple-200 text-[#6C5CE7]' : 'bg-gray-200 text-gray-500'}`}>
                     <Store className="w-4 h-4" />
                   </div>
                   <div className="text-left">
@@ -543,11 +544,15 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
                       Mes Boutiques
                     </div>
                     <div className="text-[10px] font-bold">
-                      {isPro ? 'Gérer jusqu\'à 3 boutiques distinctes' : '🔒 Débloque avec Pro (jusqu\'à 3)'}
+                      {isPro
+                        ? "Gérer jusqu'à 4 boutiques distinctes"
+                        : hasMultiBoutique
+                        ? "Gérer jusqu'à 2 boutiques distinctes"
+                        : '🔒 Avancé (2) ou Pro Premium (4)'}
                     </div>
                   </div>
                 </div>
-                {isPro ? (
+                {hasMultiBoutique ? (
                   <ChevronRight className="w-5 h-5 text-[#6C5CE7]" />
                 ) : (
                   <span className="px-2 py-0.5 rounded-full bg-amber-400 text-amber-950 text-[10px] font-black uppercase">

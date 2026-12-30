@@ -44,7 +44,17 @@ import {
 } from '../lib/camera';
 import { COUNTRY_CODES, validatePhoneNumber } from '../lib/countryCodes';
 import { logAction } from '../lib/historique';
-import { canAddEmploye, canAddVendeur, getVendeurLimitInfo, PLAN_CONFIGS, checkCanAddEmploye, getLimites, getTotalEmployesCountByPatron } from '../lib/checkLimits';
+import {
+  canAddEmploye,
+  canAddVendeur,
+  getVendeurLimitInfo,
+  PLAN_CONFIGS,
+  checkCanAddEmploye,
+  getLimites,
+  getTotalEmployesCountByPatron,
+  getEffectivePlanSync,
+  getEmployeLimitMessage,
+} from '../lib/checkLimits';
 import {
   isProActive,
   isPatronGloballyPro,
@@ -60,7 +70,7 @@ interface EmployesScreenProps {
   employes: Employe[];
   onBack: () => void;
   onRefresh: () => void;
-  onOpenSubscriptionModal?: (plan?: 'populaire' | 'pro', reason?: string) => void;
+  onOpenSubscriptionModal?: (plan?: 'populaire' | 'populaire_avance' | 'pro', reason?: string) => void;
 }
 
 export const EmployesScreen: React.FC<EmployesScreenProps> = ({
@@ -206,7 +216,7 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
   const [editEmpHeureNormale, setEditEmpHeureNormale] = useState(DEFAULT_HEURE_ARRIVEE_NORMALE);
 
   const accord = getAccord(patron.genre);
-  const currentPlan = isPro ? 'pro' : (patron.subscription_status || 'trial');
+  const currentPlan = getEffectivePlanSync(patron);
   const maxAllowedEmployes = getLimites(currentPlan).maxVendeurs;
   const activeEmployes = employes.filter((e) => e.status !== 'deleted' && !e.is_deleted);
   const sharedEmployesCount = Math.max(activeEmployes.length, totalEmployesPatron);
@@ -259,12 +269,19 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
     // RÈGLE STRICTE : Quota TOTAL VENDEURS PAR PATRON avec checkCanAddEmploye() (getLimites)
     const checkResult = await checkCanAddEmploye(patron);
     if (!checkResult.allowed) {
-      const msg = checkResult.message || `Limite de ${checkResult.maxLimit} vendeurs atteinte pour votre compte.`;
+      const msg = checkResult.message || getEmployeLimitMessage(currentPlan);
       setFeedback(msg);
       speakFrench(msg);
       alert(msg);
       if (onOpenSubscriptionModal) {
-        onOpenSubscriptionModal(checkResult.plan === 'essai' ? 'populaire' : 'pro', msg);
+        onOpenSubscriptionModal(
+          checkResult.plan === 'essai'
+            ? 'populaire'
+            : checkResult.plan === 'populaire'
+            ? 'populaire_avance'
+            : 'pro',
+          msg
+        );
       }
       return;
     }
@@ -1288,19 +1305,28 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
             Limite d'employés atteinte ({maxAllowedEmployes}/{maxAllowedEmployes})
           </h4>
           <p className="text-xs font-semibold text-gray-600 max-w-md mx-auto">
-            {currentPlan === 'trial' || currentPlan === 'free'
-              ? 'En essai gratuit, vous avez droit à 1 vendeur max. Passez à Populaire (7 vendeurs) ou Boutique Pro (15 vendeurs).'
-              : currentPlan !== 'pro'
-              ? `Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire.`
-              : `Tu as atteint la limite de 15 vendeurs de l'abonnement Pro.`}
+            {getEmployeLimitMessage(currentPlan)}
           </p>
           {currentPlan !== 'pro' && onOpenSubscriptionModal && (
             <button
               type="button"
-              onClick={() => onOpenSubscriptionModal(currentPlan === 'populaire' ? 'pro' : 'populaire', `Limite d'employés atteinte (${maxAllowedEmployes}/${maxAllowedEmployes})`)}
+              onClick={() =>
+                onOpenSubscriptionModal(
+                  currentPlan === 'populaire'
+                    ? 'populaire_avance'
+                    : currentPlan === 'populaire_avance'
+                    ? 'pro'
+                    : 'populaire',
+                  `Limite d'employés atteinte (${maxAllowedEmployes}/${maxAllowedEmployes})`
+                )
+              }
               className="px-5 py-2.5 rounded-2xl bg-[#6C5CE7] hover:bg-[#5848c7] active:scale-95 text-white font-black text-xs sm:text-sm shadow-md transition cursor-pointer"
             >
-              Passer à Populaire (7 vendeurs) ou Pro (15) 🚀
+              {currentPlan === 'populaire'
+                ? 'Passer à Populaire Avancé (7) ou Pro (15) 🚀'
+                : currentPlan === 'populaire_avance'
+                ? 'Passer à Boutique Pro Premium (15 employés) 🚀'
+                : 'Passer à Populaire (5), Avancé (7) ou Pro (15) 🚀'}
             </button>
           )}
         </div>

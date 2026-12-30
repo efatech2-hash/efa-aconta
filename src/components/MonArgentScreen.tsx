@@ -17,6 +17,8 @@ import {
   Award,
   PackagePlus,
   Download,
+  Activity,
+  Loader2,
 } from 'lucide-react';
 import type { Patron, Vente, Depense, Credit, Produit, CurrentUser, LogSuppression } from '../lib/types';
 import { db } from '../lib/db';
@@ -29,7 +31,9 @@ import {
   formatMontantExactFr,
   parseDecimalInput,
 } from '../lib/accord';
-import { canDownloadSaleReceipt, downloadSaleReceiptPDF } from '../lib/receiptPdf';
+import { canDownloadSaleReceipt, buildSaleReceiptData, type SaleReceiptData } from '../lib/receiptPdf';
+import { ReceiptActionModal } from './ReceiptActionModal';
+import { SanteFinanciereCard } from './SanteFinanciereCard';
 import { logAction } from '../lib/historique';
 import { logAuditEvent } from '../lib/auditLogs';
 import { BoutonRetour } from './BoutonRetour';
@@ -123,6 +127,13 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   const [activeTransactionsTab, setActiveTransactionsTab] = useState<'actives' | 'supprimees'>('actives');
   const [logsList, setLogsList] = useState<LogSuppression[]>([]);
   const [topSellingPeriod, setTopSellingPeriod] = useState<TopSellingPeriod>('today');
+  const [showSanteFinanciere, setShowSanteFinanciere] = useState(false);
+  const [receiptModalData, setReceiptModalData] = useState<SaleReceiptData | null>(null);
+  const [isRemboursing, setIsRemboursing] = useState(false);
+  const depenseLockRef = useRef(false);
+  const achatLockRef = useRef(false);
+  const apportLockRef = useRef(false);
+  const rembLockRef = useRef(false);
 
   const accord = useMemo(() => getAccord(currentUser.genre), [currentUser.genre]);
   const canViewBeneficesAndAmounts =
@@ -437,30 +448,31 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
       setRemoteDepenses(null);
     }
 
-    const isCacheFresh = Boolean(existingCache && Date.now() - existingCache.fetchedAt < 10000);
+    const isCacheFresh = Boolean(existingCache && Date.now() - existingCache.fetchedAt < 30000);
     loadLogs();
     if (!isCacheFresh) {
       fetchRemoteSolde();
       fetchRemoteData();
     }
 
-    // Abonnement Supabase Realtime debounced (évite les rafales de requêtes)
+    // Abonnement Supabase Realtime filtré STRICTEMENT à la boutique active + debounced (évite les rafales inter-boutiques)
     let realtimeTimer: ReturnType<typeof setTimeout> | null = null;
     const scheduleRefresh = () => {
       if (realtimeTimer) clearTimeout(realtimeTimer);
       realtimeTimer = setTimeout(() => {
         fetchRemoteSolde();
         fetchRemoteData();
-      }, 600);
+      }, 1200);
     };
 
+    const btqFilter = `boutique_id=eq.${activeBoutiqueId}`;
     const channel = supabase
       .channel(`mon_argent_realtime_${activeBoutiqueId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventes' }, scheduleRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, scheduleRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'depenses' }, scheduleRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'credits' }, scheduleRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'boutiques' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventes', filter: btqFilter }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions', filter: btqFilter }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'depenses', filter: btqFilter }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'credits', filter: btqFilter }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'boutiques', filter: `id=eq.${activeBoutiqueId}` }, () => {
         fetchRemoteSolde();
       })
       .subscribe();
@@ -678,12 +690,14 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   // Ajout manuel d'une dépense libre (BLOCAGE STRICT si caisse insuffisante : jamais de solde négatif)
   const handleAddDepense = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (depenseLockRef.current || isAddingDepense) return;
     const montant = round2(parseDecimalInput(montantDepense));
     if (!typeDepense.trim() || isNaN(montant) || montant <= 0) {
       setDepenseError('Indique le type et un montant valide.');
       return;
     }
 
+    depenseLockRef.current = true;
     setIsAddingDepense(true);
     setFeedback(null);
     setDepenseError(null);
@@ -879,6 +893,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
       console.error('Erreur dépense:', err);
       setDepenseError("Erreur lors de l'enregistrement.");
     } finally {
+      depenseLockRef.current = false;
       setIsAddingDepense(false);
     }
   };
@@ -886,6 +901,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   // Achat de Marchandise (Patron, Gérant, Caissier — écrit UNIQUEMENT dans depenses avec type='achat_marchandise', ne touche ni transactions ni stock)
   const handleAddAchatMarchandise = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (achatLockRef.current || isAddingAchatMarchandise) return;
     const cleanNom = achatMarchandiseNom.trim();
     const cleanNote = achatMarchandiseNote.trim();
     const montant = round2(parseDecimalInput(achatMarchandiseMontant));
@@ -899,6 +915,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
       return;
     }
 
+    achatLockRef.current = true;
     setIsAddingAchatMarchandise(true);
     setAchatMarchandiseError(null);
     setFeedback(null);
@@ -1057,6 +1074,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
       console.error('Erreur achat marchandise:', err);
       setAchatMarchandiseError("Erreur lors de l'enregistrement.");
     } finally {
+      achatLockRef.current = false;
       setIsAddingAchatMarchandise(false);
     }
   };
@@ -1064,6 +1082,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
   // Apport Patron : ajouter de l'argent dans la caisse (Patron uniquement, enregistré comme entrée et PAS comme vente)
   const handleAddApportPatron = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (apportLockRef.current || isAddingApport) return;
     if (currentUser.role !== 'patron') {
       setApportError("Action réservée au Patron.");
       return;
@@ -1075,6 +1094,7 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
       return;
     }
 
+    apportLockRef.current = true;
     setIsAddingApport(true);
     setApportError(null);
     setFeedback(null);
@@ -1227,16 +1247,19 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
       console.error('Erreur apport patron:', err);
       setApportError("Erreur lors de l'ajout à la caisse.");
     } finally {
+      apportLockRef.current = false;
       setIsAddingApport(false);
     }
   };
 
   // Enregistrer le remboursement d'un crédit client
   const handleRembourserCredit = async () => {
-    if (!selectedCredit) return;
+    if (!selectedCredit || rembLockRef.current || isRemboursing) return;
     const montantPaye = round2(parseDecimalInput(remboursementMontant));
     if (isNaN(montantPaye) || montantPaye <= 0) return;
 
+    rembLockRef.current = true;
+    setIsRemboursing(true);
     const currentBtqId = getActiveBoutiqueId(patron);
     const resolvedMainId = (await resolveMainPatronId(patron)) || mainStoreId;
 
@@ -1402,6 +1425,9 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
       onDataRefresh();
     } catch (err) {
       console.error('Erreur remboursement:', err);
+    } finally {
+      rembLockRef.current = false;
+      setIsRemboursing(false);
     }
   };
 
@@ -1759,6 +1785,18 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
             </>
           )}
         </div>
+        {canViewBeneficesAndAmounts && (
+          <div className="mt-4 pt-3 border-t border-white/20">
+            <button
+              type="button"
+              onClick={() => setShowSanteFinanciere(true)}
+              className="min-h-[42px] px-4 py-2 rounded-2xl bg-white/20 hover:bg-white/30 active:scale-[0.98] text-white font-black text-xs sm:text-sm inline-flex items-center gap-2 transition cursor-pointer"
+            >
+              <Activity className="w-4 h-4 shrink-0" />
+              <span>Voir ma santé financière</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* CARTE B : TRANSACTIONS BLEU (AVEC FILTRE ET BOUTON SUPPRIMER CORRECTION 11) */}
@@ -1856,21 +1894,23 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
                                 v.vendu_par_id === patron.id
                                   ? getAccord(v.vendu_par_genre).titrePatron
                                   : 'Vendeur';
-                              downloadSaleReceiptPDF(v, {
+                              const receipt = buildSaleReceiptData(v, {
                                 nomBoutique: patron.nom_boutique || 'MA BOUTIQUE',
+                                boutiqueAdresse: patron.adresse,
+                                boutiqueTelephone: patron.telephone,
                                 allSales: activeVentes,
                                 localFallbackSale,
                                 sellerRoleLabel,
                                 credits: effectiveCredits,
                               });
+                              setReceiptModalData(receipt);
                             } catch (err) {
-                              console.error('[MonArgent] Erreur téléchargement reçu PDF:', err);
-                              alert('Impossible de générer le reçu PDF pour cette vente.');
+                              console.error('[MonArgent] Erreur préparation reçu:', err);
                             }
                           }}
                           className="p-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0984E3] border border-blue-200 active:scale-95 transition cursor-pointer"
-                          title="Télécharger le reçu PDF"
-                          aria-label="Télécharger le reçu PDF"
+                          title="Ticket / Facture / Imprimer"
+                          aria-label="Ticket / Facture / Imprimer"
                         >
                           <Download className="w-5 h-5" />
                         </button>
@@ -2405,10 +2445,12 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
               </button>
               <button
                 type="button"
+                disabled={isRemboursing}
                 onClick={handleRembourserCredit}
-                className="py-3 rounded-xl bg-[#00B894] text-white font-black shadow-md hover:bg-emerald-600"
+                className="py-3 rounded-xl bg-[#00B894] text-white font-black shadow-md hover:bg-emerald-600 disabled:opacity-60 inline-flex items-center justify-center gap-2"
               >
-                Valider
+                {isRemboursing && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isRemboursing ? 'Enregistrement...' : 'Valider'}</span>
               </button>
             </div>
           </div>
@@ -2595,6 +2637,29 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
           </form>
         </div>
       )}
+
+      {/* Santé financière partagée (même composant et même calcul que Inventaire / Bilan comptable) */}
+      {showSanteFinanciere && canViewBeneficesAndAmounts && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl my-auto">
+            <SanteFinanciereCard
+              nomBoutique={patron.nom_boutique || 'Ma Boutique'}
+              boutiqueId={activeBoutiqueId}
+              products={products}
+              ventes={activeVentes}
+              depenses={effectiveDepenses}
+              defaultPeriode="mois"
+              onClose={() => setShowSanteFinanciere(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      <ReceiptActionModal
+        open={receiptModalData !== null}
+        data={receiptModalData}
+        onClose={() => setReceiptModalData(null)}
+      />
     </div>
   );
 };

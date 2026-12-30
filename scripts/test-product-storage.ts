@@ -3,10 +3,11 @@
  * Projet Isolé EFA ACONTA
  *
  * Scénarios vérifiés :
- * 1. Test compression fichier 5 MB en plan gratuit -> doit finir en <300 Ko WebP
- * 2. Test compression en plan payant (<400 Ko WebP) et pro (<500 Ko WebP)
- * 3. Test chemin strict de stockage : `${user_id}/${produit_id}.webp` dans le bucket `efa-aconta-produits`
- * 4. Test blocage de quota avant upload (7 gratuit, 100 payant, 300 pro) avec messages officiels
+ * 1. Test compression fichier 5 MB en plan gratuit -> <= limite PLAN_COMPRESSION_CONFIGS.gratuit (WebP)
+ * 2. Test compression en plan payant et pro -> <= limites PLAN_COMPRESSION_CONFIGS (WebP)
+ * 3. Test bucket unique `efa-photos`, chemin strict & cacheControl long (egress)
+ * 4. Test blocage de quota avant upload depuis la source de vérité (7 essai, 150 populaire, 400 populaire_avance, 1000 pro)
+ *    + garde-fou explicite contre l'ancien message à 100 produits
  * 5. Test suppression produit avec appel remove() sur le bucket avant suppression base
  */
 
@@ -23,19 +24,20 @@ if (typeof globalThis.localStorage === 'undefined') {
   };
 }
 
+import fs from 'node:fs';
 import {
   compressProductImage,
-  normalizePlanForCompression,
   PLAN_COMPRESSION_CONFIGS,
 } from '../src/lib/productCompressor';
 import {
   checkProductQuota,
-  uploadProductImage,
   PRODUCT_STORAGE_BUCKET,
+  PLAN_LIMITS,
 } from '../src/lib/productStorage';
+import { getLimites } from '../src/lib/checkLimits';
 import { deleteProductWithStorageCleanup } from '../src/lib/productDelete';
 import { db } from '../src/lib/db';
-import type { Produit, Patron } from '../src/lib/types';
+import type { Produit } from '../src/lib/types';
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -94,19 +96,19 @@ async function runStorageOptimizationTests() {
   const compressedPayant = await compressProductImage(bigFile, 'payant');
   assert(
     compressedPayant.size <= PLAN_COMPRESSION_CONFIGS.payant.maxBytes,
-    `Plan Payant : ${(compressedPayant.size / 1024).toFixed(1)} Ko <= 400 Ko max autorisés`
+    `Plan Payant : ${(compressedPayant.size / 1024).toFixed(1)} Ko <= ${PLAN_COMPRESSION_CONFIGS.payant.labelKo} Ko max autorisés`
   );
 
   const compressedPro = await compressProductImage(bigFile, 'pro');
   assert(
     compressedPro.size <= PLAN_COMPRESSION_CONFIGS.pro.maxBytes,
-    `Plan Pro : ${(compressedPro.size / 1024).toFixed(1)} Ko <= 500 Ko max autorisés`
+    `Plan Pro : ${(compressedPro.size / 1024).toFixed(1)} Ko <= ${PLAN_COMPRESSION_CONFIGS.pro.labelKo} Ko max autorisés`
   );
 
   // =========================================================================
-  // TEST 3 : BUCKET UNIQUE & CHEMIN STRICT : ${user_id}/${produit_id}.webp
+  // TEST 3 : BUCKET UNIQUE, CHEMIN STRICT & CACHE-CONTROL LONG (EGRESS)
   // =========================================================================
-  console.log('\n--- 3. TEST BUCKET efa-photos & CHEMIN STRICT ---');
+  console.log('\n--- 3. TEST BUCKET efa-photos, CHEMIN STRICT & CACHE-CONTROL ---');
 
   const testProdId = 'prod_test_456';
   assert(
@@ -118,17 +120,62 @@ async function runStorageOptimizationTests() {
   console.log(`  -> Chemin calculé pour Supabase Storage : ${expectedStoragePath}`);
   assert(expectedStoragePath === 'patron_test_stockage_1/prod_test_456.webp', 'Structure du chemin respectée');
 
+  const productStorageSrc = fs.readFileSync('src/lib/productStorage.ts', 'utf8');
+  const cacheControlMatches = productStorageSrc.match(/cacheControl:\s*'31536000'/g) || [];
+  assert(
+    cacheControlMatches.length >= 2,
+    `cacheControl long (31536000) conservé dans productStorage.ts (${cacheControlMatches.length} emplacements)`
+  );
+  assert(
+    !productStorageSrc.includes('Passez au plan Payant pour 100 produits'),
+    "Garde-fou source : l'ancien message 'Passez au plan Payant pour 100 produits' n'existe plus dans productStorage.ts"
+  );
+
   // =========================================================================
-  // TEST 4 : BLOCAGE DE QUOTAS PRODUITS AVANT UPLOAD
+  // TEST 4 : BLOCAGE DE QUOTAS PRODUITS AVANT UPLOAD (SOURCE DE VÉRITÉ)
   // =========================================================================
   console.log('\n--- 4. TEST BLOCAGE DE QUOTA PRODUITS AVANT UPLOAD ---');
+
+  const limEssai = getLimites('essai');
+  const limPop = getLimites('populaire');
+  const limPopAvance = getLimites('populaire_avance');
+  const limPro = getLimites('pro');
+
+  assert(
+    PLAN_LIMITS.gratuit === limEssai.maxArticles && limEssai.maxArticles === 7,
+    `Source de vérité Essai cohérente : ${limEssai.maxArticles} articles`
+  );
+  assert(
+    PLAN_LIMITS.payant === limPop.maxArticles && limPop.maxArticles === 150,
+    `Source de vérité Populaire cohérente : ${limPop.maxArticles} articles`
+  );
+  assert(
+    limPopAvance.maxArticles === 400,
+    `Source de vérité Populaire Avancé cohérente : ${limPopAvance.maxArticles} articles`
+  );
+  assert(
+    PLAN_LIMITS.pro === limPro.maxArticles && limPro.maxArticles === 1000,
+    `Source de vérité Pro Premium cohérente : ${limPro.maxArticles} articles`
+  );
+
+  // Garde-fou explicite contre tout retour aux anciennes limites 100 / 300
+  assert(
+    Number(PLAN_LIMITS.payant) !== 100 &&
+      Number(limPop.maxArticles) !== 100 &&
+      Number(PLAN_LIMITS.pro) !== 300 &&
+      Number(limPro.maxArticles) !== 300,
+    'Garde-fou strict : les anciennes limites 100 (Populaire) et 300 (Pro) ne sont plus en vigueur'
+  );
+
+  const officialQuotaMsg = (limit: number) =>
+    `Limite de produits atteinte pour votre abonnement (${limit}/${limit}). Supprimez un produit ou passez à un plan supérieur.`;
 
   // Nettoyage table locale produits pour le patron
   await db.produits.clear();
 
-  // Scénario A : Plan Gratuit (Limite 7)
-  console.log('  -> Insertion de 7 produits en plan gratuit...');
-  const prodsGratuit: Produit[] = Array.from({ length: 7 }).map((_, i) => ({
+  // Scénario A : Plan Gratuit / Essai (7)
+  console.log(`  -> Insertion de ${limEssai.maxArticles} produits en plan gratuit...`);
+  const prodsGratuit: Produit[] = Array.from({ length: limEssai.maxArticles }).map((_, i) => ({
     id: `prod_gratuit_${i}`,
     patron_id: userId,
     nom: `Article Gratuit #${i + 1}`,
@@ -142,18 +189,24 @@ async function runStorageOptimizationTests() {
   await db.produits.bulkPut(prodsGratuit);
 
   const quotaGratuitCheck = await checkProductQuota(userId, 'gratuit');
-  assert(!quotaGratuitCheck.allowed, 'Tentative d\'ajout du 8e produit bloquée en plan gratuit');
+  assert(!quotaGratuitCheck.allowed, `Tentative d'ajout du ${limEssai.maxArticles + 1}e produit bloquée en plan gratuit`);
   assert(
-    quotaGratuitCheck.message === 'Limite atteinte (7 produits). Passez au plan Payant pour 100 produits',
+    quotaGratuitCheck.maxLimit === limEssai.maxArticles &&
+      quotaGratuitCheck.message === officialQuotaMsg(limEssai.maxArticles),
     `Message officiel plan gratuit respecté : "${quotaGratuitCheck.message}"`
   );
+  assert(
+    !String(quotaGratuitCheck.message || '').includes('100 produits'),
+    "Garde-fou : le message plan gratuit ne mentionne plus '100 produits'"
+  );
 
-  // Scénario B : Plan Payant (Limite 100)
-  console.log('  -> Insertion de 93 produits supplémentaires pour atteindre 100 en plan payant...');
-  const prodsPayant: Produit[] = Array.from({ length: 93 }).map((_, i) => ({
+  // Scénario B : Plan Payant / Populaire (150)
+  const addForPop = limPop.maxArticles - limEssai.maxArticles;
+  console.log(`  -> Insertion de ${addForPop} produits supplémentaires pour atteindre ${limPop.maxArticles} en plan populaire...`);
+  const prodsPayant: Produit[] = Array.from({ length: addForPop }).map((_, i) => ({
     id: `prod_payant_${i}`,
     patron_id: userId,
-    nom: `Article Payant #${i + 8}`,
+    nom: `Article Payant #${i + limEssai.maxArticles + 1}`,
     prix_achat: 1000,
     prix_vente: 2000,
     stock_qte: 10,
@@ -164,18 +217,51 @@ async function runStorageOptimizationTests() {
   await db.produits.bulkPut(prodsPayant);
 
   const quotaPayantCheck = await checkProductQuota(userId, 'payant');
-  assert(!quotaPayantCheck.allowed, 'Tentative d\'ajout du 101e produit bloquée en plan payant');
+  assert(!quotaPayantCheck.allowed, `Tentative d'ajout du ${limPop.maxArticles + 1}e produit bloquée en plan populaire`);
   assert(
-    quotaPayantCheck.message === 'Limite 100 atteinte. Passez Pro pour 300',
-    `Message officiel plan payant respecté : "${quotaPayantCheck.message}"`
+    quotaPayantCheck.currentCount === limPop.maxArticles &&
+      quotaPayantCheck.maxLimit === limPop.maxArticles &&
+      quotaPayantCheck.message === officialQuotaMsg(limPop.maxArticles),
+    `Message officiel plan populaire respecté : "${quotaPayantCheck.message}"`
+  );
+  assert(
+    !String(quotaPayantCheck.message || '').includes('100/100') &&
+      !String(quotaPayantCheck.message || '').includes('Limite 100 atteinte'),
+    "Garde-fou : le message plan populaire ne mentionne plus l'ancienne limite 100"
   );
 
-  // Scénario C : Plan Pro (Limite 300)
-  console.log('  -> Insertion de 200 produits supplémentaires pour atteindre 300 en plan pro...');
-  const prodsPro: Produit[] = Array.from({ length: 200 }).map((_, i) => ({
+  // Scénario B bis : Plan Populaire Avancé (400)
+  const addForAvance = limPopAvance.maxArticles - limPop.maxArticles;
+  console.log(`  -> Insertion de ${addForAvance} produits supplémentaires pour atteindre ${limPopAvance.maxArticles} en Populaire Avancé...`);
+  const prodsAvance: Produit[] = Array.from({ length: addForAvance }).map((_, i) => ({
+    id: `prod_avance_${i}`,
+    patron_id: userId,
+    nom: `Article Avancé #${i + limPop.maxArticles + 1}`,
+    prix_achat: 1000,
+    prix_vente: 2000,
+    stock_qte: 10,
+    seuil_alerte: 5,
+    photo_url: '',
+    created_at: new Date().toISOString(),
+  }));
+  await db.produits.bulkPut(prodsAvance);
+
+  const quotaAvanceCheck = await checkProductQuota(userId, 'populaire_avance');
+  assert(!quotaAvanceCheck.allowed, `Tentative d'ajout du ${limPopAvance.maxArticles + 1}e produit bloquée en Populaire Avancé`);
+  assert(
+    quotaAvanceCheck.currentCount === limPopAvance.maxArticles &&
+      quotaAvanceCheck.maxLimit === limPopAvance.maxArticles &&
+      quotaAvanceCheck.message === officialQuotaMsg(limPopAvance.maxArticles),
+    `Message officiel Populaire Avancé respecté : "${quotaAvanceCheck.message}"`
+  );
+
+  // Scénario C : Plan Pro Premium (1 000)
+  const addForPro = limPro.maxArticles - limPopAvance.maxArticles;
+  console.log(`  -> Insertion de ${addForPro} produits supplémentaires pour atteindre ${limPro.maxArticles} en plan pro...`);
+  const prodsPro: Produit[] = Array.from({ length: addForPro }).map((_, i) => ({
     id: `prod_pro_${i}`,
     patron_id: userId,
-    nom: `Article Pro #${i + 101}`,
+    nom: `Article Pro #${i + limPopAvance.maxArticles + 1}`,
     prix_achat: 1000,
     prix_vente: 2000,
     stock_qte: 10,
@@ -186,10 +272,17 @@ async function runStorageOptimizationTests() {
   await db.produits.bulkPut(prodsPro);
 
   const quotaProCheck = await checkProductQuota(userId, 'pro');
-  assert(!quotaProCheck.allowed, 'Tentative d\'ajout du 301e produit bloquée en plan pro');
+  assert(!quotaProCheck.allowed, `Tentative d'ajout du ${limPro.maxArticles + 1}e produit bloquée en plan pro`);
   assert(
-    quotaProCheck.message === 'Limite 300 atteinte',
+    quotaProCheck.currentCount === limPro.maxArticles &&
+      quotaProCheck.maxLimit === limPro.maxArticles &&
+      quotaProCheck.message === officialQuotaMsg(limPro.maxArticles),
     `Message officiel plan pro respecté : "${quotaProCheck.message}"`
+  );
+  assert(
+    !String(quotaProCheck.message || '').includes('300/300') &&
+      !String(quotaProCheck.message || '').includes('Limite 300 atteinte'),
+    "Garde-fou : le message plan pro ne mentionne plus l'ancienne limite 300"
   );
 
   // =========================================================================

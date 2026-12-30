@@ -110,6 +110,26 @@ export class EfaDatabase extends Dexie {
       fournisseurLignes: 'id, fournisseur_id, boutique_id, patron_id, synced',
       fournisseurRemboursements: 'id, fournisseur_id, boutique_id, patron_id, date, synced',
     });
+    this.version(8).stores({
+      patrons: 'id, telephone',
+      employes: 'id, patron_id, telephone',
+      produits: 'id, patron_id, nom, code_barre',
+      ventes: 'id, patron_id, date, synced, vendu_par_id, ticket_id',
+      depenses: 'id, patron_id, date, synced',
+      credits: 'id, patron_id, client_nom, synced',
+      parrainage: 'id, parrain_id, status, lien_code',
+      logsSuppression: 'id, patron_id, vente_id, date',
+      syncQueue: '++id, table_name, action',
+      historiqueActions: 'id, patron_id, boutique_id, employe_id, action_type, ticket_id, created_at',
+      subscriptions: 'id, patron_id, plan, status',
+      appareils: 'id, patron_id, device_id, last_active',
+      boutiques: 'id, patron_id, is_active',
+      presences: 'id, boutique_id, patron_id, employe_id, date, synced',
+      auditLogs: 'id, boutique_id, employe_id, action, created_at, synced',
+      fournisseurs: 'id, boutique_id, patron_id, nom, synced',
+      fournisseurLignes: 'id, fournisseur_id, boutique_id, patron_id, synced',
+      fournisseurRemboursements: 'id, fournisseur_id, boutique_id, patron_id, date, synced',
+    });
   }
 }
 

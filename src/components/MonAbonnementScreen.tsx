@@ -18,13 +18,20 @@ import {
 } from 'lucide-react';
 import type { Patron, SubscriptionStatus } from '../lib/types';
 import { BoutonRetour } from './BoutonRetour';
-import { getSubscriptionUsage, PLAN_CONFIGS, getTrialEndDateFromPatron } from '../lib/checkLimits';
+import {
+  getSubscriptionUsage,
+  PLAN_CONFIGS,
+  getTrialEndDateFromPatron,
+  getEffectivePlanSync,
+  getArticleLimitMessage,
+  getEmployeLimitMessage,
+} from '../lib/checkLimits';
 import { fetchPublicTarifs, formatTarifFcfa, getCachedTarifs, type SubscriptionTarifs } from '../lib/tarifs';
 
 interface MonAbonnementScreenProps {
   patron: Patron;
   onBack: () => void;
-  onOpenSubscriptionModal: (plan?: 'populaire' | 'pro', reason?: string) => void;
+  onOpenSubscriptionModal: (plan?: 'populaire' | 'populaire_avance' | 'pro', reason?: string) => void;
   onRefreshPatron?: () => void;
 }
 
@@ -56,11 +63,12 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
     fetchPublicTarifs().then(setTarifs);
   }, [patron]);
 
-  const currentPlan: SubscriptionStatus = patron.subscription_status || 'trial';
-  const planConfig = PLAN_CONFIGS[currentPlan] || PLAN_CONFIGS.trial;
+  const currentPlan = getEffectivePlanSync(patron);
+  const planConfig = PLAN_CONFIGS[currentPlan === 'essai' ? 'trial' : currentPlan] || PLAN_CONFIGS.trial;
   const isPro = currentPlan === 'pro';
+  const isPopulaireAvance = currentPlan === 'populaire_avance';
   const isPopulaire = currentPlan === 'populaire';
-  const isTrial = currentPlan === 'trial';
+  const isTrial = currentPlan === 'essai';
 
   const handleOpenWhatsAppPayment = () => {
     const nomClient = patron?.nom || 'Client';
@@ -112,6 +120,8 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
         className={`rounded-3xl p-6 text-white shadow-xl relative overflow-hidden border-2 ${
           isPro
             ? 'bg-gradient-to-br from-amber-600 via-amber-700 to-yellow-800 border-amber-400'
+            : isPopulaireAvance
+            ? 'bg-gradient-to-br from-indigo-600 via-blue-700 to-blue-900 border-blue-300'
             : isPopulaire
             ? 'bg-gradient-to-br from-[#0A53FF] via-[#083cb8] to-[#04217d] border-blue-400'
             : 'bg-gradient-to-br from-gray-700 via-gray-800 to-gray-900 border-gray-600'
@@ -139,19 +149,28 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
           <div className="flex flex-wrap sm:flex-col gap-2">
             <button
               type="button"
-              onClick={() => onOpenSubscriptionModal('pro', 'Débloquer Boutique Pro')}
+              onClick={() => onOpenSubscriptionModal('pro', 'Débloquer Boutique Pro Premium')}
               className="px-5 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 active:scale-95 text-amber-950 font-black text-xs sm:text-sm shadow-lg transition cursor-pointer flex items-center gap-2"
             >
               <Zap className="w-4 h-4 text-amber-900" />
-              <span>{isPro ? 'Gérer mon forfait' : 'Passer à Boutique Pro'}</span>
+              <span>{isPro ? 'Gérer mon forfait' : 'Passer à Boutique Pro Premium'}</span>
             </button>
-            {!isPopulaire && !isPro && (
+            {!isPopulaireAvance && !isPro && (
+              <button
+                type="button"
+                onClick={() => onOpenSubscriptionModal('populaire_avance', 'Activer Populaire Avancé (2 boutiques)')}
+                className="px-5 py-3 rounded-2xl bg-white/20 hover:bg-white/30 active:scale-95 text-white font-black text-xs sm:text-sm border border-white/40 transition cursor-pointer flex items-center gap-2"
+              >
+                <span>Populaire Avancé ({formatTarifFcfa(tarifs.populaire_avance_mensuel)}/mois)</span>
+              </button>
+            )}
+            {!isPopulaire && !isPopulaireAvance && !isPro && (
               <button
                 type="button"
                 onClick={() => onOpenSubscriptionModal('populaire', 'Activer le forfait Populaire')}
-                className="px-5 py-3 rounded-2xl bg-white/20 hover:bg-white/30 active:scale-95 text-white font-black text-xs sm:text-sm border border-white/40 transition cursor-pointer flex items-center gap-2"
+                className="px-5 py-3 rounded-2xl bg-white/15 hover:bg-white/25 active:scale-95 text-white font-black text-xs sm:text-sm border border-white/30 transition cursor-pointer flex items-center gap-2"
               >
-                <span>Forfait Populaire ({formatTarifFcfa(tarifs.populaire_mensuel)})</span>
+                <span>Forfait Populaire ({formatTarifFcfa(tarifs.populaire_mensuel)}/mois)</span>
               </button>
             )}
           </div>
@@ -208,18 +227,12 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
               {usage.articles.isLimitReached && (
                 <p className="text-xs font-bold text-red-600 flex items-center gap-1">
                   <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                  <span>
-                    {isPopulaire
-                      ? "Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles."
-                      : isPro
-                      ? "Tu as atteint la limite de 600 articles de l'abonnement Pro."
-                      : "Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles."}
-                  </span>
+                  <span>{getArticleLimitMessage(currentPlan)}</span>
                 </p>
               )}
             </div>
 
-            {/* 2. VENDEURS */}
+            {/* 2. EMPLOYÉS PIN */}
             <div className="p-4 rounded-2xl bg-white border-2 border-gray-200 shadow-xs space-y-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -227,7 +240,7 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
                     <Users className="w-4 h-4" />
                   </div>
                   <div>
-                    <h4 className="font-black text-sm text-gray-800">Vendeurs PIN</h4>
+                    <h4 className="font-black text-sm text-gray-800">Employés PIN</h4>
                     <p className="text-[11px] font-semibold text-gray-400">Comptes avec code PIN</p>
                   </div>
                 </div>
@@ -250,13 +263,7 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
               {usage.employes.isLimitReached && (
                 <p className="text-xs font-bold text-red-600 flex items-center gap-1">
                   <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                  <span>
-                    {isPopulaire
-                      ? "Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire."
-                      : isPro
-                      ? "Tu as atteint la limite de 15 vendeurs de l'abonnement Pro."
-                      : "Limite atteinte. Passez à Populaire (7 vendeurs) ou Pro (15 vendeurs)."}
-                  </span>
+                  <span>{getEmployeLimitMessage(currentPlan)}</span>
                 </p>
               )}
             </div>
@@ -426,7 +433,7 @@ export const MonAbonnementScreen: React.FC<MonAbonnementScreenProps> = ({
           </div>
         </div>
         <p className="text-xs sm:text-sm font-semibold text-emerald-900 leading-relaxed">
-          Pour renouveler ou débloquer votre abonnement (6 mois à {formatTarifFcfa(tarifs.pro_6mois)} CFA ou 1 an à {formatTarifFcfa(tarifs.pro_1an)} CFA),
+          Pour renouveler ou passer au forfait supérieur (Populaire à {formatTarifFcfa(tarifs.populaire_mensuel)}/mois ou {formatTarifFcfa(tarifs.populaire_annuel)}/an, Populaire Avancé à {formatTarifFcfa(tarifs.populaire_avance_mensuel)}/mois ou {formatTarifFcfa(tarifs.populaire_avance_annuel)}/an, Boutique Pro Premium à {formatTarifFcfa(tarifs.pro_mensuel)}/mois ou {formatTarifFcfa(tarifs.pro_annuel)}/an),
           contactez directement notre service commercial par WhatsApp pour activer votre compte.
         </p>
 

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { X, Search, Check, PackagePlus } from 'lucide-react';
 import type { Patron, Produit } from '../lib/types';
 import { db } from '../lib/db';
@@ -40,6 +40,7 @@ export const NouvelArrivageModal: React.FC<NouvelArrivageModalProps> = ({
   const mainStoreId = getMainStoreId(patron);
   const [searchQuery, setSearchQuery] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const savingRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [drafts, setDrafts] = useState<Record<string, ArrivageDraftLine>>(() => {
@@ -96,11 +97,13 @@ export const NouvelArrivageModal: React.FC<NouvelArrivageModalProps> = ({
   };
 
   const handleSaveAll = async () => {
+    if (savingRef.current || isSaving) return;
     if (computedChanges.length === 0) {
       setErrorMsg('Aucune quantité ajoutée ni aucun prix modifié.');
       return;
     }
 
+    savingRef.current = true;
     setIsSaving(true);
     setErrorMsg(null);
     const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
@@ -182,6 +185,7 @@ export const NouvelArrivageModal: React.FC<NouvelArrivageModalProps> = ({
       console.error('[NouvelArrivage] Erreur enregistrement groupé:', err);
       setErrorMsg("Erreur lors de l'enregistrement. Veuillez réessayer.");
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
     }
   };

@@ -16,22 +16,22 @@ export interface PlanCompressionConfig {
 
 export const PLAN_COMPRESSION_CONFIGS: Record<ProductPlan, PlanCompressionConfig> = {
   gratuit: {
-    maxDimension: 800,
-    initialQuality: 0.7,
-    maxBytes: 300 * 1024, // 300 Ko = 307200 octets
-    labelKo: 300,
+    maxDimension: 640,
+    initialQuality: 0.65,
+    maxBytes: 120 * 1024, // 120 Ko max (net sur mobile, -60% egress)
+    labelKo: 120,
   },
   payant: {
-    maxDimension: 1024,
-    initialQuality: 0.75,
-    maxBytes: 400 * 1024, // 400 Ko = 409600 octets
-    labelKo: 400,
+    maxDimension: 720,
+    initialQuality: 0.7,
+    maxBytes: 160 * 1024, // 160 Ko max (-60% egress)
+    labelKo: 160,
   },
   pro: {
-    maxDimension: 1280,
-    initialQuality: 0.8,
-    maxBytes: 500 * 1024, // 500 Ko = 512000 octets
-    labelKo: 500,
+    maxDimension: 800,
+    initialQuality: 0.72,
+    maxBytes: 220 * 1024, // 220 Ko max (-56% egress)
+    labelKo: 220,
   },
 };
 
@@ -41,8 +41,16 @@ export const PLAN_COMPRESSION_CONFIGS: Record<ProductPlan, PlanCompressionConfig
 export function normalizePlanForCompression(planString?: string | null): ProductPlan {
   if (!planString) return 'gratuit';
   const s = planString.toLowerCase().trim();
-  if (s === 'pro' || s === 'boutique pro') return 'pro';
-  if (s === 'payant' || s === 'populaire' || s === 'standard') return 'payant';
+  if (s === 'pro' || s === 'boutique pro' || s.startsWith('pro_')) return 'pro';
+  if (
+    s === 'payant' ||
+    s === 'populaire' ||
+    s === 'populaire_avance' ||
+    s.includes('populaire') ||
+    s === 'standard'
+  ) {
+    return 'payant';
+  }
   return 'gratuit';
 }
 

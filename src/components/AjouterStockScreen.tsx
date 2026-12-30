@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Camera,
   Image as ImageIcon,
@@ -31,7 +31,16 @@ import {
   buildFractionPriceAuditChanges,
 } from '../lib/accord';
 import { PrixCalculatriceModal } from './PrixCalculatriceModal';
-import { canAddArticle, getArticleLimitInfo, checkCanAddProduct, getLimites, getTotalProductsCountByPatron } from '../lib/checkLimits';
+import { normalizeBarcode } from '../lib/barcode';
+import {
+  canAddArticle,
+  getArticleLimitInfo,
+  checkCanAddProduct,
+  getLimites,
+  getTotalProductsCountByPatron,
+  getEffectivePlanSync,
+  getArticleLimitMessage,
+} from '../lib/checkLimits';
 import { getMainStoreId } from '../lib/mesBoutiques';
 import { checkProductQuota, uploadProductImage } from '../lib/productStorage';
 import { normalizePlanForCompression, type ProductPlan } from '../lib/productCompressor';
@@ -51,7 +60,7 @@ interface AjouterStockScreenProps {
   products?: Produit[];
   onBack: () => void;
   onProductAdded: () => void;
-  onOpenSubscriptionModal?: (plan?: 'populaire' | 'pro', reason?: string) => void;
+  onOpenSubscriptionModal?: (plan?: 'populaire' | 'populaire_avance' | 'pro', reason?: string) => void;
 }
 
 export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
@@ -63,6 +72,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
 }) => {
   const [nom, setNom] = useState('');
   const [categorie, setCategorie] = useState('');
+  const [codeBarre, setCodeBarre] = useState('');
   const [prixAchat, setPrixAchat] = useState('');
   const [prixVente, setPrixVente] = useState('');
   const [stockQte, setStockQte] = useState('10');
@@ -84,6 +94,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
   const [generationSeed, setGenerationSeed] = useState(Date.now());
 
   const [isLoading, setIsLoading] = useState(false);
+  const saveLockRef = useRef(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   // Restauration automatique du formulaire si déchargé par l'OS Android
@@ -130,7 +141,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
   const numVente = isNaN(parsedVente) ? 0 : round2(Math.max(0, parsedVente));
   const marge = round2(numVente - numAchat);
   const activeProducts = products.filter((p) => p.status !== 'deleted' && !p.is_deleted);
-  const currentLimites = getLimites(patron.subscription_status === 'pro' || patron.isProActive ? 'pro' : (patron.subscription_status || 'essai'));
+  const currentLimites = getLimites(getEffectivePlanSync(patron));
   const totalPatronArticles = Math.max(activeProducts.length, sharedProductCount);
   const isLimitReached = !canAddArticle(patron, totalPatronArticles);
 
@@ -212,6 +223,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
   };
 
   const saveProduct = async (enMagasin: boolean) => {
+    if (saveLockRef.current || isLoading) return;
     if (!nom.trim()) {
       setFeedback('Donne un nom au produit.');
       return;
@@ -233,7 +245,14 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       speakFrench(msg);
       alert(msg);
       if (onOpenSubscriptionModal) {
-        onOpenSubscriptionModal(quotaCheck.plan === 'essai' ? 'populaire' : 'pro', msg);
+        onOpenSubscriptionModal(
+          quotaCheck.plan === 'essai'
+            ? 'populaire'
+            : quotaCheck.plan === 'populaire'
+            ? 'populaire_avance'
+            : 'pro',
+          msg
+        );
       }
       return;
     }
@@ -241,6 +260,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
     const userPlan = normalizePlanForCompression(patron.subscription_status);
     const mainStoreId = getMainStoreId(patron);
 
+    saveLockRef.current = true;
     setIsLoading(true);
     setFeedback(null);
 
@@ -272,6 +292,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       patron_id: mainStoreId || patron.id,
       nom: nom.trim(),
       categorie: categorie.trim(),
+      code_barre: normalizeBarcode(codeBarre) || null,
       photo_url: finalPhotoUrl,
       prix_achat: numAchat,
       prix_vente: numVente,
@@ -296,6 +317,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
             patron_id: mainStoreId || patron.id,
             nom: newProduit.nom,
             categorie: newProduit.categorie,
+            code_barre: newProduit.code_barre ?? null,
             prix_vente: newProduit.prix_vente,
             prix_achat: newProduit.prix_achat,
             stock_qte: newProduit.stock_qte,
@@ -318,6 +340,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
           if (String(insertErr?.code || '') !== '23503') {
             setFeedback(`Erreur Supabase: ${insertErr.message}`);
             speakFrench("Échec de l'enregistrement sur Supabase");
+            saveLockRef.current = false;
             setIsLoading(false);
             return;
           }
@@ -363,6 +386,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       clearFormState('ajouter_stock');
       setNom('');
       setCategorie('');
+      setCodeBarre('');
       setPrixAchat('');
       setPrixVente('');
       setStockQte('10');
@@ -380,6 +404,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       console.error('Erreur ajout stock:', err);
       setFeedback("Erreur lors de l'enregistrement.");
     } finally {
+      saveLockRef.current = false;
       setIsLoading(false);
     }
   };
@@ -422,11 +447,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
             </div>
             <div>
               <h4 className="font-black text-sm sm:text-base">
-                {currentLimites.plan === 'populaire'
-                  ? "Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles."
-                  : currentLimites.plan === 'pro'
-                  ? "Tu as atteint la limite de 600 articles de l'abonnement Pro."
-                  : `Limite de produits atteinte pour votre abonnement (${currentLimites.maxArticles}/${currentLimites.maxArticles}).`}
+                {getArticleLimitMessage(currentLimites.plan)}
               </h4>
               <p className="text-xs font-semibold text-amber-800">
                 Supprimez un produit ou passez à un plan supérieur. ({totalPatronArticles} / {currentLimites.maxArticles} utilisés sur toutes vos boutiques)
@@ -436,10 +457,23 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
           {onOpenSubscriptionModal && currentLimites.plan !== 'pro' && (
             <button
               type="button"
-              onClick={() => onOpenSubscriptionModal(currentLimites.plan === 'essai' ? 'populaire' : 'pro', 'Augmenter votre limite d\'articles')}
+              onClick={() =>
+                onOpenSubscriptionModal(
+                  currentLimites.plan === 'essai'
+                    ? 'populaire'
+                    : currentLimites.plan === 'populaire'
+                    ? 'populaire_avance'
+                    : 'pro',
+                  "Augmenter votre limite d'articles"
+                )
+              }
               className="px-4 py-2 rounded-xl bg-[#0A53FF] hover:bg-blue-700 active:scale-95 text-white font-black text-xs shadow-md transition cursor-pointer shrink-0"
             >
-              {currentLimites.plan === 'essai' ? 'Passer à Populaire (150)' : 'Passer à Pro (600 articles) 👑'}
+              {currentLimites.plan === 'essai'
+                ? 'Passer à Populaire (150)'
+                : currentLimites.plan === 'populaire'
+                ? 'Passer à Populaire Avancé (400)'
+                : 'Passer à Pro Premium (1 000) 👑'}
             </button>
           )}
         </div>
@@ -474,6 +508,20 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
             value={categorie}
             onChange={(e) => setCategorie(e.target.value)}
             className="w-full text-lg font-bold p-3.5 rounded-2xl border-2 border-gray-300 focus:border-[#E17055] focus:outline-none bg-gray-50 text-gray-900"
+          />
+        </div>
+
+        {/* Code-barres / QR optionnel */}
+        <div>
+          <label className="block text-sm font-black text-gray-700 mb-1">
+            Code-barres / QR (optionnel) :
+          </label>
+          <input
+            type="text"
+            placeholder="Ex : 6194001234567"
+            value={codeBarre}
+            onChange={(e) => setCodeBarre(e.target.value)}
+            className="w-full text-base font-bold font-mono p-3 rounded-2xl border border-gray-300 focus:border-[#E17055] focus:outline-none bg-gray-50 text-gray-900"
           />
         </div>
 

@@ -1,5 +1,7 @@
-// Service Worker EFA Aconta (Offline shell cache sans jamais interférer avec Supabase, Auth, ni les sessions)
-const CACHE_NAME = 'efa-aconta-pwa-v7';
+// Service Worker EFA Aconta (Offline shell cache + cache long images publiques Storage sans jamais interférer avec DB, Auth, ni Realtime)
+const CACHE_NAME = 'efa-aconta-pwa-v8';
+const IMG_CACHE_NAME = 'efa-aconta-img-cache-v1';
+const IMG_CACHE_MAX_ENTRIES = 150;
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -9,6 +11,25 @@ const SHELL_ASSETS = [
   '/apple-touch-icon.png',
   '/logo.png',
 ];
+
+async function trimImageCache(cache) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length > IMG_CACHE_MAX_ENTRIES) {
+      const toDelete = keys.slice(0, keys.length - IMG_CACHE_MAX_ENTRIES);
+      await Promise.all(toDelete.map((req) => cache.delete(req)));
+    }
+  } catch {
+    // Ignore cache trim failures
+  }
+}
+
+function isPublicProductPhotoUrl(url) {
+  return (
+    (url.hostname.includes('supabase.co') || url.hostname.includes('supabase.in')) &&
+    url.pathname.includes('/storage/v1/object/public/efa-photos/')
+  );
+}
 
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
@@ -38,7 +59,7 @@ self.addEventListener('activate', (event) => {
       .then((cacheNames) =>
         Promise.all(
           cacheNames.map((cacheName) => {
-            if (cacheName !== CACHE_NAME) {
+            if (cacheName !== CACHE_NAME && cacheName !== IMG_CACHE_NAME) {
               return caches.delete(cacheName);
             }
             return Promise.resolve(false);
@@ -62,7 +83,32 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Ne JAMAIS intercepter Supabase (DB, Auth, Storage, Realtime), API backend, sessions, ni HMR Vite
+  // Cache-First STRICT uniquement pour les images publiques immutables (noms horodatés) du bucket efa-photos.
+  // Réduit massivement l'egress Supabase Storage et accélère l'affichage sur faible connexion.
+  if (isPublicProductPhotoUrl(url) && !req.headers.has('authorization')) {
+    event.respondWith(
+      caches.open(IMG_CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(req);
+        if (cached) {
+          return cached;
+        }
+        try {
+          const networkResponse = await fetch(req);
+          if (networkResponse && networkResponse.ok && (networkResponse.type === 'basic' || networkResponse.type === 'cors' || networkResponse.type === 'opaque')) {
+            const copy = networkResponse.clone();
+            cache.put(req, copy).then(() => trimImageCache(cache)).catch(() => {});
+          }
+          return networkResponse;
+        } catch (err) {
+          if (cached) return cached;
+          throw err;
+        }
+      })
+    );
+    return;
+  }
+
+  // Ne JAMAIS intercepter Supabase (DB, Auth, Storage privé, Realtime), API backend, sessions, ni HMR Vite
   if (
     url.origin !== self.location.origin ||
     url.hostname.includes('supabase.co') ||

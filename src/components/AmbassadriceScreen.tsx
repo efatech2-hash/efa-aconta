@@ -273,7 +273,7 @@ export const AmbassadriceScreen: React.FC<AmbassadriceScreenProps> = ({
               RÈGLE D'OR DU PARRAINAGE :
             </h4>
             <p className="text-sm font-bold text-emerald-800">
-              Quand une commerçante que tu invites paye un abonnement <strong>1 AN</strong> (11 mois payés au lieu de 12 — Populaire 16.500F ou Boutique Pro 90.000F) :
+              Quand une commerçante que tu invites paye un abonnement <strong>1 AN</strong> (Populaire 16.500F, Populaire Avancé 33.000F ou Boutique Pro Premium 73.000F) :
             </p>
             <div className="mt-2 inline-block px-4 py-2 bg-emerald-600 text-white font-black text-base rounded-xl shadow-md">
               🎁 TU GAGNES IMMÉDIATEMENT +60 JOURS GRATUITS (PARRAIN SEUL, 1 FOIS PAR FILLEUL) !
@@ -341,7 +341,7 @@ export const AmbassadriceScreen: React.FC<AmbassadriceScreenProps> = ({
 
           {/* CONDITIONS EN PETIT TEXTE DEMANDÉ */}
           <p className="text-[11px] font-semibold text-gray-500 mt-2 text-center leading-relaxed">
-            *Bonus de 2 mois offert uniquement si votre filleul paye un forfait de 1 AN (Populaire 16.500F ou Boutique Pro 90.000F). Valable 1 fois par filleul. Parrainage illimité.
+            *Bonus de 2 mois offert uniquement si votre filleul paye un forfait de 1 AN (Populaire 16.500F, Populaire Avancé 33.000F ou Boutique Pro Premium 73.000F). Valable 1 fois par filleul. Parrainage illimité.
           </p>
         </div>
       </div>
@@ -355,7 +355,7 @@ export const AmbassadriceScreen: React.FC<AmbassadriceScreenProps> = ({
         <ul className="text-xs font-bold text-gray-600 space-y-1 list-disc list-inside">
           <li>1 boutique / numéro WhatsApp = 1 seule attribution de bonus.</li>
           <li>Le bonus de +60 jours est activé automatiquement dès validation du paiement 1 AN par la direction.</li>
-          <li>Les forfaits mensuels (1.500F) et 6 mois (50.000F) ne déclenchent aucun bonus ambassadeur.</li>
+          <li>Les forfaits mensuels (1.500F, 3.000F et 6.100F) ne déclenchent aucun bonus ambassadeur.</li>
         </ul>
       </div>
 

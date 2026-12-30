@@ -15,13 +15,19 @@ import {
   Share2,
   Download,
   Sparkles,
+  ScanBarcode,
+  Printer,
+  Loader2,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import type { Produit, Patron, VenteItem, CurrentUser, Credit } from '../lib/types';
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
 import { speakFrench } from '../lib/speech';
-import { generateSaleTicketPDF } from '../lib/receiptPdf';
+import { generateSaleTicketPDF, type SaleReceiptData } from '../lib/receiptPdf';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { ReceiptActionModal } from './ReceiptActionModal';
+import { findProductByBarcode, useHardwareBarcodeScanner } from '../lib/barcode';
 import {
   getAccord,
   getEmployeRoleLabel,
@@ -169,6 +175,10 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     currentUser.role === 'patron' || Boolean(currentUser.autoriser_negociation)
   );
   const [saleError, setSaleError] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState<boolean>(false);
+  const [unknownBarcode, setUnknownBarcode] = useState<string | null>(null);
+  const [receiptModalData, setReceiptModalData] = useState<SaleReceiptData | null>(null);
+  const saleLockRef = useRef<boolean>(false);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   // Vérification si employé bloqué/supprimé + autorisation négociation en direct
@@ -373,6 +383,26 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     speakFrench(`${prod.nom} ajouté au panier`);
   }, [buildUpdatedCartItem]);
 
+  // Scan code-barres / QR (douchette infrarouge ou caméra) : ajoute directement au panier si connu
+  const handleBarcodeDetected = useCallback(
+    (rawCode: string) => {
+      setScannerOpen(false);
+      const found = findProductByBarcode(boutiqueProducts, rawCode);
+      if (found) {
+        setUnknownBarcode(null);
+        handleAddToCart(found);
+      } else {
+        setUnknownBarcode(rawCode);
+        speakFrench("Ce produit n'existe pas encore.");
+      }
+    },
+    [boutiqueProducts, handleAddToCart]
+  );
+
+  useHardwareBarcodeScanner(handleBarcodeDetected, {
+    enabled: !generatedTicket && !scannerOpen && !receiptModalData,
+  });
+
   // Mise à jour de quantité par delta (-1 / +1)
   const handleUpdateQty = useCallback((produitId: string, delta: number) => {
     setSaleError(null);
@@ -475,6 +505,8 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     const { pdfDoc, pdfBlobUrl } = generateSaleTicketPDF({
       ticketId,
       nomBoutique: patron.nom_boutique || 'MA BOUTIQUE',
+      boutiqueAdresse: patron.adresse,
+      boutiqueTelephone: patron.telephone,
       dateIso: new Date().toISOString(),
       sellerLabel: sellerRoleLabel,
       sellerName: currentUser.nom,
@@ -494,9 +526,10 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     return { pdfDoc, pdfBlobUrl };
   };
 
-  // Validation finale du Panier (Réponse instantanée après réservation atomique du stock)
+  // Validation finale du Panier (Réponse instantanée après réservation atomique du stock + verrou anti-double-clic)
   const handleFinalSale = async (creditMode: boolean) => {
-    if (cart.length === 0 || isLoading) return;
+    if (cart.length === 0 || isLoading || saleLockRef.current) return;
+    saleLockRef.current = true;
 
     // Check avant vente : si l'employé est bloqué ou supprimé
     if (currentUser.role !== 'patron') {
@@ -957,6 +990,7 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
               action_type: 'vente',
               description: saleDescription,
               montant: totalSnapshot,
+              ticket_id: ticketId,
             }).catch(console.error)
           );
 
@@ -984,7 +1018,9 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
     } catch (err) {
       console.error('Erreur vente panier:', err);
       speakFrench('Erreur lors de la vente.');
+      setSaleError("Erreur lors de l'enregistrement de la vente. Veuillez réessayer.");
     } finally {
+      saleLockRef.current = false;
       setIsLoading(false);
     }
   };
@@ -1098,22 +1134,45 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
               </div>
             </div>
 
-            <div className={`grid gap-3 pt-2 ${isBoutiquePro(patron) || patron.subscription_status === 'trial' ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
-              {(isBoutiquePro(patron) || patron.subscription_status === 'trial') && (
-                <button
-                  type="button"
-                  onClick={handleDownloadPDF}
-                  className="min-h-[64px] p-3 rounded-2xl bg-[#0984E3] hover:bg-blue-600 active:scale-95 text-white font-black text-sm flex items-center justify-center gap-2 shadow"
-                >
-                  <Download className="w-5 h-5 stroke-[2.5]" />
-                  <span>TÉLÉCHARGER FACTURE PDF</span>
-                </button>
-              )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const safeReste = generatedTicket.estCredit
+                    ? Math.min(generatedTicket.total, Math.max(0, generatedTicket.reste))
+                    : 0;
+                  setReceiptModalData({
+                    ticketId: generatedTicket.ticketId,
+                    nomBoutique: patron.nom_boutique || 'MA BOUTIQUE',
+                    boutiqueAdresse: patron.adresse,
+                    boutiqueTelephone: patron.telephone,
+                    dateIso: new Date().toISOString(),
+                    sellerLabel: sellerRoleLabel,
+                    sellerName: currentUser.nom,
+                    clientNom: generatedTicket.clientNom,
+                    items: generatedTicket.items.map((it) => ({
+                      produit_nom: it.produit_nom,
+                      qte: it.qte,
+                      prix_unitaire_negocie: it.prix_unitaire_negocie,
+                      sous_total: it.sous_total,
+                      isFractionPrice: Boolean(it.isFractionPrice),
+                    })),
+                    total: generatedTicket.total,
+                    estCredit: generatedTicket.estCredit,
+                    montantPaye: round2(Math.max(0, generatedTicket.total - safeReste)),
+                    resteAPayer: safeReste,
+                  });
+                }}
+                className="min-h-[60px] p-3 rounded-2xl bg-[#0984E3] hover:bg-blue-600 active:scale-95 text-white font-black text-sm flex items-center justify-center gap-2 shadow"
+              >
+                <Printer className="w-5 h-5 stroke-[2.5]" />
+                <span>IMPRIMER / FACTURE / PDF</span>
+              </button>
 
               <button
                 type="button"
                 onClick={handleShareWhatsAppTicket}
-                className="min-h-[64px] p-3 rounded-2xl bg-[#25D366] hover:bg-emerald-600 active:scale-95 text-white font-black text-sm flex items-center justify-center gap-2 shadow"
+                className="min-h-[60px] p-3 rounded-2xl bg-[#25D366] hover:bg-emerald-600 active:scale-95 text-white font-black text-sm flex items-center justify-center gap-2 shadow"
               >
                 <Share2 className="w-5 h-5 stroke-[2.5]" />
                 <span>PARTAGER REÇU WHATSAPP</span>
@@ -1158,20 +1217,67 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* COLONNE GAUCHE (7 cols) : GRILLE DES PRODUITS */}
         <div className="lg:col-span-7 space-y-4">
-          {/* MODIF 4 & CORRECTION 4: BARRE DE RECHERCHE + MICRO VOCAL PRO */}
+          {/* MODIF 4 & CORRECTION 4: BARRE DE RECHERCHE + MICRO VOCAL PRO + ICÔNE DISCRÈTE SCAN */}
           <div className="space-y-1">
-            <VocalInput
-              value={searchQuery}
-              onChange={setSearchQuery}
-              onResult={handleVoiceSearchResult}
-              isPro={isBoutiquePro(patron)}
-              onUpgradeRequired={() => {
-                if (onOpenSubscriptionModal) {
-                  onOpenSubscriptionModal('pro', "La reconnaissance vocale est réservée à l'offre Boutique Pro");
-                }
-              }}
-              placeholder="🔍 Recherche un article ou touche le micro..."
-            />
+            <div className="flex items-center gap-2">
+              <div className="flex-1 min-w-0">
+                <VocalInput
+                  value={searchQuery}
+                  onChange={setSearchQuery}
+                  onResult={handleVoiceSearchResult}
+                  isPro={isBoutiquePro(patron)}
+                  onUpgradeRequired={() => {
+                    if (onOpenSubscriptionModal) {
+                      onOpenSubscriptionModal('pro', "La reconnaissance vocale est réservée à l'offre Boutique Pro");
+                    }
+                  }}
+                  placeholder="🔍 Recherche un article ou touche le micro..."
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setUnknownBarcode(null);
+                  setScannerOpen(true);
+                }}
+                title="Scanner un code-barres"
+                aria-label="Scanner un code-barres"
+                className="w-11 h-11 rounded-2xl bg-gray-100 hover:bg-gray-200 border border-gray-300 text-gray-700 flex items-center justify-center shrink-0 transition cursor-pointer"
+              >
+                <ScanBarcode className="w-5 h-5" />
+              </button>
+            </div>
+            {unknownBarcode && (
+              <div className="p-2.5 px-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-between gap-2">
+                <span>
+                  Ce produit n'existe pas encore (code : <span className="font-mono">{unknownBarcode}</span>).
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {onGoToStock && (currentUser.role === 'patron' || currentUser.role === 'gerant') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          sessionStorage.setItem('efa_pending_barcode', unknownBarcode);
+                        } catch {}
+                        setUnknownBarcode(null);
+                        onGoToStock();
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-black"
+                    >
+                      L'enregistrer
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setUnknownBarcode(null)}
+                    className="underline font-black"
+                  >
+                    OK
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-between">
@@ -1428,8 +1534,18 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
                 onClick={() => handleFinalSale(false)}
                 className="min-h-[80px] p-4 rounded-2xl bg-[#00B894] hover:bg-emerald-600 active:scale-95 text-white font-black text-xl flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition disabled:opacity-50"
               >
-                <Check className="w-7 h-7 stroke-[3]" />
-                <span>{isBlockedUser ? 'COMPTE BLOQUÉ (VENTE IMPOSSIBLE)' : 'VENDRE COMPTANT'}</span>
+                {isLoading ? (
+                  <Loader2 className="w-7 h-7 animate-spin" />
+                ) : (
+                  <Check className="w-7 h-7 stroke-[3]" />
+                )}
+                <span>
+                  {isBlockedUser
+                    ? 'COMPTE BLOQUÉ (VENTE IMPOSSIBLE)'
+                    : isLoading
+                    ? 'Enregistrement...'
+                    : 'VENDRE COMPTANT'}
+                </span>
               </button>
 
               <button
@@ -1444,14 +1560,40 @@ export const VendreScreen: React.FC<VendreScreenProps> = ({
                 }}
                 className="min-h-[80px] p-4 rounded-2xl bg-[#E17055] hover:bg-orange-600 active:scale-95 text-white font-black text-xl flex items-center justify-center gap-2 shadow-lg shadow-orange-500/25 transition disabled:opacity-50"
               >
-                <CreditCard className="w-7 h-7 stroke-[2.5]" />
-                <span>{isBlockedUser ? 'COMPTE BLOQUÉ' : estCredit ? 'VALIDER VENTE CRÉDIT' : 'VENDRE À CRÉDIT'}</span>
+                {isLoading ? (
+                  <Loader2 className="w-7 h-7 animate-spin" />
+                ) : (
+                  <CreditCard className="w-7 h-7 stroke-[2.5]" />
+                )}
+                <span>
+                  {isBlockedUser
+                    ? 'COMPTE BLOQUÉ'
+                    : isLoading
+                    ? 'Enregistrement...'
+                    : estCredit
+                    ? 'VALIDER VENTE CRÉDIT'
+                    : 'VENDRE À CRÉDIT'}
+                </span>
               </button>
             </div>
           </div>
         </div>
       </div>
     )}
+
+    <BarcodeScannerModal
+      open={scannerOpen}
+      title="Scanner un produit"
+      placeholder="Saisir le code-barres..."
+      onClose={() => setScannerOpen(false)}
+      onDetected={handleBarcodeDetected}
+    />
+
+    <ReceiptActionModal
+      open={receiptModalData !== null}
+      data={receiptModalData}
+      onClose={() => setReceiptModalData(null)}
+    />
   </div>
 );
 };

@@ -19,6 +19,7 @@ import type { Patron, Produit, Employe } from '../lib/types';
 import { db } from '../lib/db';
 import {
   isProActive,
+  canUseMultiBoutique,
   getOwnerStores,
   getTotalArticleCount,
   getTotalEmployeeCount,
@@ -27,6 +28,9 @@ import {
   getDeviceStoreInfo,
   setDeviceStore,
   clearDeviceStore,
+  POPULAIRE_AVANCE_MAX_ARTICLES,
+  POPULAIRE_AVANCE_MAX_EMPLOYEES,
+  POPULAIRE_AVANCE_MAX_BOUTIQUES,
   PRO_MAX_ARTICLES,
   PRO_MAX_EMPLOYEES,
   PRO_MAX_BOUTIQUES,
@@ -38,7 +42,7 @@ interface MesBoutiquesScreenProps {
   patron: Patron;
   onBack: () => void;
   onSelectStoreToView: (storeId: string) => void;
-  onOpenSubscriptionModal?: (plan?: 'populaire' | 'pro', reason?: string) => void;
+  onOpenSubscriptionModal?: (plan?: 'populaire' | 'populaire_avance' | 'pro', reason?: string) => void;
   onRefreshData?: () => void;
 }
 
@@ -70,6 +74,11 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const isPro = isProActive(patron);
+  const hasMultiBoutique = canUseMultiBoutique(patron);
+  const maxBoutiques = isPro ? PRO_MAX_BOUTIQUES : hasMultiBoutique ? POPULAIRE_AVANCE_MAX_BOUTIQUES : 1;
+  const maxArticles = isPro ? PRO_MAX_ARTICLES : hasMultiBoutique ? POPULAIRE_AVANCE_MAX_ARTICLES : 150;
+  const maxEmployees = isPro ? PRO_MAX_EMPLOYEES : hasMultiBoutique ? POPULAIRE_AVANCE_MAX_EMPLOYEES : 5;
+  const planBadgeLabel = isPro ? 'PRO PREMIUM' : hasMultiBoutique ? 'POPULAIRE AVANCÉ' : 'MULTI-BOUTIQUE';
   const mainStoreId = patron.parentId || patron.ownerId || patron.id;
 
   const showToast = (msg: string) => {
@@ -116,15 +125,28 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
   }, [mainStoreId]);
 
   const handleOpenAddModal = () => {
-    if (!isPro) {
+    if (!hasMultiBoutique) {
       if (onOpenSubscriptionModal) {
-        onOpenSubscriptionModal('pro', 'Débloquez l’option Mes Boutiques avec l’offre Boutique Pro');
+        onOpenSubscriptionModal(
+          'populaire_avance',
+          'Débloquez Mes Boutiques avec Populaire Avancé (2 boutiques) ou Boutique Pro Premium (4 boutiques)'
+        );
       }
       return;
     }
 
-    if (stores.length >= PRO_MAX_BOUTIQUES) {
-      showToast(`Limite Pro atteinte : max ${PRO_MAX_BOUTIQUES} boutiques.`);
+    if (stores.length >= maxBoutiques) {
+      if (!isPro && onOpenSubscriptionModal) {
+        showToast(
+          `Limite de ${POPULAIRE_AVANCE_MAX_BOUTIQUES} boutiques atteinte avec Populaire Avancé. Passez à Boutique Pro Premium pour jusqu'à ${PRO_MAX_BOUTIQUES} boutiques.`
+        );
+        onOpenSubscriptionModal(
+          'pro',
+          `Passez à Boutique Pro Premium pour gérer jusqu'à ${PRO_MAX_BOUTIQUES} boutiques distinctes`
+        );
+        return;
+      }
+      showToast(`Limite atteinte : max ${maxBoutiques} boutiques.`);
       return;
     }
 
@@ -235,18 +257,22 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
             <h2 className="text-xl sm:text-2xl font-black text-gray-900 flex items-center justify-end gap-1.5">
               <span>MES BOUTIQUES</span>
               <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-xs font-black uppercase">
-                PRO
+                {planBadgeLabel}
               </span>
             </h2>
             <p className="text-xs font-bold text-gray-500">
-              Gère jusqu'à 3 points de vente avec stock et employés partagés
+              {isPro
+                ? `Gère jusqu'à ${PRO_MAX_BOUTIQUES} boutiques avec stock (${PRO_MAX_ARTICLES}) et employés (${PRO_MAX_EMPLOYEES}) partagés`
+                : hasMultiBoutique
+                ? `Gère jusqu'à ${POPULAIRE_AVANCE_MAX_BOUTIQUES} boutiques avec stock (${POPULAIRE_AVANCE_MAX_ARTICLES}) et employés (${POPULAIRE_AVANCE_MAX_EMPLOYEES}) partagés`
+                : `Disponible avec Populaire Avancé (2 boutiques) et Boutique Pro Premium (4 boutiques)`}
             </p>
           </div>
         </div>
       </div>
 
-      {/* BANNIÈRE SI NON PRO */}
-      {!isPro && (
+      {/* BANNIÈRE SI NON MULTI-BOUTIQUE */}
+      {!hasMultiBoutique && (
         <div className="rounded-3xl p-6 bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-xl space-y-4">
           <div className="flex items-start gap-3">
             <div className="w-12 h-12 rounded-2xl bg-white/30 flex items-center justify-center shrink-0">
@@ -254,33 +280,44 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
             </div>
             <div>
               <h3 className="text-lg sm:text-xl font-black">
-                FONCTIONNALITÉ RÉSERVÉE À L'OFFRE BOUTIQUE PRO
+                OPTION MULTI-BOUTIQUE : POPULAIRE AVANCÉ OU PRO PREMIUM
               </h3>
               <p className="text-xs sm:text-sm font-bold opacity-90 mt-1">
-                L'offre Boutique Pro vous permet d'ouvrir jusqu'à 3 boutiques distinctes, de
-                répartir vos {PRO_MAX_ARTICLES} articles et {PRO_MAX_EMPLOYEES} employés, et de verrouiller chaque téléphone sur son
-                point de vente.
+                Populaire Avancé (3 000 F/mois) permet jusqu&apos;à {POPULAIRE_AVANCE_MAX_BOUTIQUES} boutiques ({POPULAIRE_AVANCE_MAX_ARTICLES} articles et {POPULAIRE_AVANCE_MAX_EMPLOYEES} employés au total). Boutique Pro Premium (6 100 F/mois) permet jusqu&apos;à {PRO_MAX_BOUTIQUES} boutiques ({PRO_MAX_ARTICLES} articles et {PRO_MAX_EMPLOYEES} employés au total) + Micro vocal.
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() =>
-              onOpenSubscriptionModal &&
-              onOpenSubscriptionModal('pro', 'Débloquez l’option Mes Boutiques')
-            }
-            className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-slate-950 hover:bg-slate-900 active:scale-95 text-amber-300 font-black text-sm flex items-center justify-center gap-2 shadow-lg transition"
-          >
-            <Crown className="w-5 h-5 fill-amber-300" />
-            <span>Passer à Boutique Pro (Dès 50.000 F)</span>
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                onOpenSubscriptionModal &&
+                onOpenSubscriptionModal('populaire_avance', 'Débloquez 2 boutiques avec Populaire Avancé')
+              }
+              className="px-5 py-3 rounded-2xl bg-white hover:bg-gray-100 active:scale-95 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg transition cursor-pointer"
+            >
+              <Store className="w-4 h-4" />
+              <span>Populaire Avancé (3 000 F/mois)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onOpenSubscriptionModal &&
+                onOpenSubscriptionModal('pro', 'Débloquez 4 boutiques + Micro avec Boutique Pro Premium')
+              }
+              className="px-5 py-3 rounded-2xl bg-slate-950 hover:bg-slate-900 active:scale-95 text-amber-300 font-black text-sm flex items-center justify-center gap-2 shadow-lg transition cursor-pointer"
+            >
+              <Crown className="w-4 h-4 fill-amber-300" />
+              <span>Boutique Pro Premium (6 100 F/mois)</span>
+            </button>
+          </div>
         </div>
       )}
 
       {/* CARTES STATS RÉSUMÉ DU FORFAIT PRO RÉPARTI */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        {/* 1. Total Articles Réunis <= 600 */}
+        {/* 1. Total Articles Partagés */}
         <div className="p-5 rounded-3xl bg-white border-2 border-orange-200 shadow-sm space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-black uppercase tracking-wider text-orange-600 flex items-center gap-1.5">
@@ -288,22 +325,22 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
               <span>Articles Partagés</span>
             </span>
             <span className="text-xs font-mono font-black text-gray-500">
-              Max {PRO_MAX_ARTICLES}
+              Max {maxArticles}
             </span>
           </div>
 
           <div className="flex items-baseline justify-between">
             <p className="text-2xl sm:text-3xl font-black text-gray-900">
-              {totalArticles} <span className="text-sm font-bold text-gray-400">/ {PRO_MAX_ARTICLES}</span>
+              {totalArticles} <span className="text-sm font-bold text-gray-400">/ {maxArticles}</span>
             </p>
             <span
               className={`text-xs font-black px-2 py-0.5 rounded-full ${
-                totalArticles >= PRO_MAX_ARTICLES
+                totalArticles >= maxArticles
                   ? 'bg-red-100 text-red-700'
                   : 'bg-emerald-100 text-emerald-700'
               }`}
             >
-              {totalArticles >= PRO_MAX_ARTICLES ? 'Plafond atteint' : `${PRO_MAX_ARTICLES - totalArticles} restants`}
+              {totalArticles >= maxArticles ? 'Plafond atteint' : `${maxArticles - totalArticles} restants`}
             </span>
           </div>
 
@@ -311,20 +348,20 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
           <div className="w-full bg-gray-100 h-2.5 rounded-full overflow-hidden">
             <div
               className={`h-full transition-all rounded-full ${
-                totalArticles >= PRO_MAX_ARTICLES
+                totalArticles >= maxArticles
                   ? 'bg-red-500'
-                  : totalArticles >= 500
+                  : totalArticles >= Math.round(maxArticles * 0.85)
                   ? 'bg-amber-500'
                   : 'bg-emerald-500'
               }`}
               style={{
-                width: `${Math.min(100, Math.round((totalArticles / PRO_MAX_ARTICLES) * 100))}%`,
+                width: `${Math.min(100, Math.round((totalArticles / maxArticles) * 100))}%`,
               }}
             />
           </div>
         </div>
 
-        {/* 2. Total Employés Réunis <= 15 */}
+        {/* 2. Total Employés Réunis */}
         <div className="p-5 rounded-3xl bg-white border-2 border-purple-200 shadow-sm space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-black uppercase tracking-wider text-purple-700 flex items-center gap-1.5">
@@ -332,22 +369,22 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
               <span>Employés Réunis</span>
             </span>
             <span className="text-xs font-mono font-black text-gray-500">
-              Max {PRO_MAX_EMPLOYEES}
+              Max {maxEmployees}
             </span>
           </div>
 
           <div className="flex items-baseline justify-between">
             <p className="text-2xl sm:text-3xl font-black text-gray-900">
-              {totalEmployees} <span className="text-sm font-bold text-gray-400">/ {PRO_MAX_EMPLOYEES}</span>
+              {totalEmployees} <span className="text-sm font-bold text-gray-400">/ {maxEmployees}</span>
             </p>
             <span
               className={`text-xs font-black px-2 py-0.5 rounded-full ${
-                totalEmployees >= PRO_MAX_EMPLOYEES
+                totalEmployees >= maxEmployees
                   ? 'bg-red-100 text-red-700'
                   : 'bg-purple-100 text-purple-700'
               }`}
             >
-              {PRO_MAX_EMPLOYEES - totalEmployees} places
+              {Math.max(0, maxEmployees - totalEmployees)} places
             </span>
           </div>
 
@@ -356,13 +393,13 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
             <div
               className="h-full bg-purple-600 transition-all rounded-full"
               style={{
-                width: `${Math.min(100, Math.round((totalEmployees / PRO_MAX_EMPLOYEES) * 100))}%`,
+                width: `${Math.min(100, Math.round((totalEmployees / maxEmployees) * 100))}%`,
               }}
             />
           </div>
         </div>
 
-        {/* 3. Boutiques Actives <= 3 */}
+        {/* 3. Boutiques Actives */}
         <div className="p-5 rounded-3xl bg-white border-2 border-emerald-200 shadow-sm space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-black uppercase tracking-wider text-emerald-700 flex items-center gap-1.5">
@@ -370,17 +407,17 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
               <span>Boutiques Ouvertes</span>
             </span>
             <span className="text-xs font-mono font-black text-gray-500">
-              Max {PRO_MAX_BOUTIQUES}
+              Max {maxBoutiques}
             </span>
           </div>
 
           <div className="flex items-baseline justify-between">
             <p className="text-2xl sm:text-3xl font-black text-gray-900">
-              {stores.length} <span className="text-sm font-bold text-gray-400">/ {PRO_MAX_BOUTIQUES}</span>
+              {stores.length} <span className="text-sm font-bold text-gray-400">/ {maxBoutiques}</span>
             </p>
             <span className="text-xs font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
-              {PRO_MAX_BOUTIQUES - stores.length > 0
-                ? `+${PRO_MAX_BOUTIQUES - stores.length} possible`
+              {maxBoutiques - stores.length > 0
+                ? `+${maxBoutiques - stores.length} possible`
                 : 'Plein'}
             </span>
           </div>
@@ -389,7 +426,7 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
             <div
               className="h-full bg-emerald-500 transition-all rounded-full"
               style={{
-                width: `${Math.min(100, Math.round((stores.length / PRO_MAX_BOUTIQUES) * 100))}%`,
+                width: `${Math.min(100, Math.round((stores.length / maxBoutiques) * 100))}%`,
               }}
             />
           </div>
@@ -435,21 +472,25 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
       {/* BOUTON GROS : + AJOUTER UNE BOUTIQUE */}
       <div className="flex items-center justify-between pt-2">
         <h3 className="text-lg sm:text-xl font-black text-gray-900">
-          Tes points de vente ({stores.length} / {PRO_MAX_BOUTIQUES}) :
+          Tes points de vente ({stores.length} / {maxBoutiques}) :
         </h3>
 
         <button
           type="button"
           onClick={handleOpenAddModal}
-          disabled={!isPro || stores.length >= PRO_MAX_BOUTIQUES}
+          disabled={!hasMultiBoutique || (isPro && stores.length >= maxBoutiques)}
           className={`px-5 py-3 rounded-2xl font-black text-sm flex items-center gap-2 shadow-lg transition active:scale-95 cursor-pointer ${
-            !isPro || stores.length >= PRO_MAX_BOUTIQUES
+            !hasMultiBoutique || (isPro && stores.length >= maxBoutiques)
               ? 'bg-gray-200 text-gray-400 cursor-not-allowed shadow-none'
               : 'bg-[#6C5CE7] hover:bg-[#5b4cc4] text-white shadow-purple-500/25'
           }`}
         >
           <Plus className="w-5 h-5 stroke-[3]" />
-          <span>+ AJOUTER UNE BOUTIQUE</span>
+          <span>
+            {hasMultiBoutique && !isPro && stores.length >= maxBoutiques
+              ? 'Passer Pro (4 boutiques)'
+              : '+ AJOUTER UNE BOUTIQUE'}
+          </span>
         </button>
       </div>
 
@@ -580,7 +621,7 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
                 Nouvelle Sous-Boutique
               </h3>
               <p className="text-xs font-bold text-gray-500">
-                Point de vente additionnel rattaché à votre compte Pro ({stores.length + 1} / {PRO_MAX_BOUTIQUES})
+                Point de vente additionnel rattaché à votre compte ({stores.length + 1} / {maxBoutiques})
               </p>
             </div>
 
@@ -605,13 +646,13 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
               <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200 text-xs font-bold text-purple-900 space-y-1">
                 <div className="flex items-center gap-1.5 font-black text-[#6C5CE7]">
                   <Sparkles className="w-4 h-4" />
-                  <span>Avantage Pro Inclus :</span>
+                  <span>{isPro ? 'Avantage Pro Premium Inclus :' : 'Avantage Populaire Avancé Inclus :'}</span>
                 </div>
                 <p>
-                  • Stock partagé : pioche dans votre total de {PRO_MAX_ARTICLES} articles.
+                  • Stock partagé : pioche dans votre total de {maxArticles} articles.
                 </p>
                 <p>
-                  • Équipe partagée : pioche dans votre total de {PRO_MAX_EMPLOYEES} vendeurs.
+                  • Équipe partagée : pioche dans votre total de {maxEmployees} employés.
                 </p>
                 <p>
                   • Vous vous connectez sur le téléphone de cette boutique avec votre même code PIN patron.

@@ -21,6 +21,7 @@ export function generateReferralCode(): string {
  */
 export const ELIGIBLE_ANNUAL_PLANS = [
   'populaire_annuel',
+  'populaire_avance_annuel',
   'pro_annuel',
   'boutique_pro_annuel',
   'suite_annuel',
@@ -32,12 +33,28 @@ export const ELIGIBLE_ANNUAL_PLANS = [
 export function isAnnualPlan(plan?: string | null, amount?: number | null, durationDays?: number | null): boolean {
   if (!plan) return false;
   const p = plan.toLowerCase().trim();
-  if (p.includes('6mois') || p.includes('prolonge') || p.includes('30j') || amount === 50000 || amount === 1500) {
+  if (
+    p.includes('6mois') ||
+    p.includes('prolonge') ||
+    p.includes('30j') ||
+    p.includes('mensuel') ||
+    amount === 50000 ||
+    amount === 1500 ||
+    amount === 3000 ||
+    amount === 6100
+  ) {
     return false;
   }
   if (ELIGIBLE_ANNUAL_PLANS.includes(p)) return true;
-  if ((p === 'populaire' || p === 'pro') && durationDays && durationDays >= 365) return true;
-  if (amount && (amount === 16500 || amount === 90000 || (amount >= 16500 && (p.includes('annuel') || (durationDays && durationDays >= 360))))) {
+  if ((p === 'populaire' || p === 'populaire_avance' || p === 'pro') && durationDays && durationDays >= 365) return true;
+  if (
+    amount &&
+    (amount === 16500 ||
+      amount === 33000 ||
+      amount === 73000 ||
+      amount === 90000 ||
+      (amount >= 16500 && (p.includes('annuel') || (durationDays && durationDays >= 360))))
+  ) {
     return true;
   }
   return false;
@@ -54,9 +71,10 @@ export interface ReferralBonusResult {
 export interface PreservedParrainBonusPlan {
   newEndIso: string;
   preservedPlan: string;
-  preservedSubStatus: 'trial' | 'populaire' | 'pro';
+  preservedSubStatus: 'trial' | 'populaire' | 'populaire_avance' | 'pro';
   isPro: boolean;
   isPopulaire: boolean;
+  isPopulaireAvance?: boolean;
   baseEndIso: string;
 }
 
@@ -116,31 +134,45 @@ export function computePreservedParrainBonusUpdate(params: {
 
   const rawLower = (rawMatchedPaid || planCandidates[0] || '').toLowerCase();
 
+  const isPopulaireAvance =
+    rawLower.includes('populaire_avance') ||
+    rawLower.includes('pop_avance') ||
+    rawLower.includes('avance') ||
+    rawLower.includes('avancé') ||
+    rawLower.includes('33000') ||
+    ((maxAmt === 33000 || maxAmt === 3000) && !rawLower.includes('pro'));
+
   let isPopulaire =
-    rawLower.includes('populaire') ||
-    rawLower.includes('16500') ||
-    rawLower.includes('prolonge') ||
-    (maxAmt === 16500 && !rawLower.includes('pro'));
+    !isPopulaireAvance &&
+    (rawLower.includes('populaire') ||
+      rawLower.includes('16500') ||
+      rawLower.includes('prolonge') ||
+      (maxAmt === 16500 && !rawLower.includes('pro')));
 
   let isPro =
+    !isPopulaireAvance &&
     !isPopulaire &&
     (rawLower === 'pro' ||
       rawLower.startsWith('pro_') ||
       (rawLower.includes('pro') && !rawLower.includes('prolonge')) ||
       boutiquesRow?.isProActive === true ||
       patronsRow?.isProActive === true ||
-      maxAmt >= 50000);
+      maxAmt >= 50000 ||
+      maxAmt === 73000 ||
+      maxAmt === 6100);
 
-  // Double sécurité : si rawMatchedPaid indique explicitement pro_* mais sans 16500
-  if (rawLower.startsWith('pro_') || rawLower === 'pro') {
+  if (!isPopulaireAvance && (rawLower.startsWith('pro_') || rawLower === 'pro')) {
     isPro = true;
     isPopulaire = false;
   }
 
   let preservedPlan = 'essai';
-  let preservedSubStatus: 'trial' | 'populaire' | 'pro' = 'trial';
+  let preservedSubStatus: 'trial' | 'populaire' | 'populaire_avance' | 'pro' = 'trial';
 
-  if (isPopulaire) {
+  if (isPopulaireAvance) {
+    preservedPlan = 'populaire_avance';
+    preservedSubStatus = 'populaire_avance';
+  } else if (isPopulaire) {
     preservedPlan = rawMatchedPaid && rawMatchedPaid.toLowerCase().includes('populaire') ? rawMatchedPaid : 'populaire';
     preservedSubStatus = 'populaire';
   } else if (isPro) {
@@ -157,6 +189,7 @@ export function computePreservedParrainBonusUpdate(params: {
     preservedSubStatus,
     isPro,
     isPopulaire,
+    isPopulaireAvance,
   };
 }
 

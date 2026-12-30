@@ -17,7 +17,7 @@ import { LegalModal, type LegalModalType } from './LegalModals';
 
 interface WelcomeAuthScreenProps {
   onSuccess: (patron: Patron) => void;
-  onOpenSubscriptionModal?: (plan?: 'populaire' | 'pro', reason?: string) => void;
+  onOpenSubscriptionModal?: (plan?: 'populaire' | 'populaire_avance' | 'pro', reason?: string) => void;
 }
 
 export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({

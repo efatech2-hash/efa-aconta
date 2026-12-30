@@ -94,8 +94,22 @@ export const AdminLoginSchema = z.object({
 export const AdminActivateBoutiqueSchema = z.object({
   boutique_id: z.string().min(1, 'ID de boutique requis').max(100),
   duration_days: z.number().int().min(1).max(3650).default(365),
-  plan: z.enum(['trial', 'free', 'populaire', 'pro', 'pro_annuel']).default('pro'),
-  amount: z.number().min(0).max(10_000_000).default(90000),
+  plan: z
+    .enum([
+      'trial',
+      'free',
+      'populaire',
+      'populaire_mensuel',
+      'populaire_annuel',
+      'populaire_avance',
+      'populaire_avance_mensuel',
+      'populaire_avance_annuel',
+      'pro',
+      'pro_mensuel',
+      'pro_annuel',
+    ])
+    .default('pro'),
+  amount: z.number().min(0).max(10_000_000).default(73000),
 });
 
 // Helper de validation rapide

@@ -24,7 +24,10 @@ import {
   Store,
   Archive,
   Search,
+  ScanBarcode,
 } from 'lucide-react';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { findProductByBarcode, normalizeBarcode, useHardwareBarcodeScanner } from '../lib/barcode';
 import type { Patron, Produit } from '../lib/types';
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
@@ -39,7 +42,14 @@ import {
   normalizeOptionalPositivePrice,
   buildFractionPriceAuditChanges,
 } from '../lib/accord';
-import { canAddArticle, getArticleLimitInfo, checkCanAddProduct, getLimites, getTotalProductsCountByPatron } from '../lib/checkLimits';
+import {
+  canAddArticle,
+  getArticleLimitInfo,
+  checkCanAddProduct,
+  getLimites,
+  getTotalProductsCountByPatron,
+  getArticleLimitMessage,
+} from '../lib/checkLimits';
 import {
   isProActive,
   getMainStoreId,
@@ -225,7 +235,7 @@ interface StockScreenProps {
   onBack: () => void;
   onRefresh: () => void;
   onOpenAddProduct?: () => void;
-  onOpenSubscriptionModal?: (plan?: 'populaire' | 'pro', reason?: string) => void;
+  onOpenSubscriptionModal?: (plan?: 'populaire' | 'populaire_avance' | 'pro', reason?: string) => void;
 }
 
 export const StockScreen: React.FC<StockScreenProps> = ({
@@ -245,6 +255,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const [editingProduct, setEditingProduct] = useState<Produit | null>(null);
   const [editNom, setEditNom] = useState('');
   const [editCategorie, setEditCategorie] = useState('');
+  const [editCodeBarre, setEditCodeBarre] = useState('');
   const [editPrixAchat, setEditPrixAchat] = useState('');
   const [editPrixVente, setEditPrixVente] = useState('');
   const [editStockQte, setEditStockQte] = useState('');
@@ -263,6 +274,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const [isAddingNew, setIsAddingNew] = useState(false);
   const [newNom, setNewNom] = useState('');
   const [newCategorie, setNewCategorie] = useState('');
+  const [newCodeBarre, setNewCodeBarre] = useState('');
   const [newPrixAchat, setNewPrixAchat] = useState('');
   const [newPrixVente, setNewPrixVente] = useState('');
   const [newStockQte, setNewStockQte] = useState('10');
@@ -280,6 +292,8 @@ export const StockScreen: React.FC<StockScreenProps> = ({
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const saveLockRef = useRef(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [visibleNormalCount, setVisibleNormalCount] = useState<number>(STOCK_PAGE_SIZE);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
@@ -310,10 +324,10 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const currentTotalArticles = Math.max(activeProducts.length, sharedProductCount);
   const quotaPercent = Math.min(100, Math.round((currentTotalArticles / maxArticlesPlan) * 100));
 
-  // Chargement direct des produits depuis Supabase pour cette boutique (avec cache 15s anti-doublon)
+  // Chargement direct des produits depuis Supabase pour cette boutique (avec cache 45s anti-doublon ; Realtime App tient le stock à jour)
   useEffect(() => {
     const lastFetched = stockFetchCache.get(patron.id) || 0;
-    if (Date.now() - lastFetched < 15000) {
+    if (Date.now() - lastFetched < 45000) {
       return;
     }
 
@@ -344,6 +358,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
               prix_05: p.prix_05 !== null && p.prix_05 !== undefined && Number(p.prix_05) > 0 ? round2(Number(p.prix_05)) : null,
               prix_025: p.prix_025 !== null && p.prix_025 !== undefined && Number(p.prix_025) > 0 ? round2(Number(p.prix_025)) : null,
               categorie: p.categorie || '',
+              code_barre: p.code_barre ?? null,
               photo_url: p.photo_url || '',
               en_magasin: Boolean(p.en_magasin),
               status: p.status || 'active',
@@ -445,6 +460,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     setEditingProduct(p);
     setEditNom(p.nom);
     setEditCategorie(p.categorie || '');
+    setEditCodeBarre(p.code_barre || '');
     setEditPrixAchat(p.prix_achat.toString());
     setEditPrixVente(p.prix_vente.toString());
     setEditStockQte(formatQtyFr(p.stock_qte));
@@ -468,6 +484,40 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       if (draft.photo_url) setEditPhotoUrl(draft.photo_url);
     }
   }, []);
+
+  // Reçoit un code-barres inconnu transmis depuis Vendre -> pré-remplit la fiche d'ajout
+  useEffect(() => {
+    try {
+      const pending = sessionStorage.getItem('efa_pending_barcode');
+      if (pending) {
+        sessionStorage.removeItem('efa_pending_barcode');
+        setNewCodeBarre(normalizeBarcode(pending));
+        setIsAddingNew(true);
+      }
+    } catch {}
+  }, []);
+
+  // Scan code-barres / QR dans Stock : ouvre l'édition si connu, sinon propose la création avec code pré-rempli
+  const handleStockBarcodeDetected = useCallback(
+    (rawCode: string) => {
+      setScannerOpen(false);
+      const code = normalizeBarcode(rawCode);
+      if (!code) return;
+      const found = findProductByBarcode(activeProducts, code);
+      if (found) {
+        handleOpenEdit(found);
+      } else {
+        setNewCodeBarre(code);
+        setIsAddingNew(true);
+        setFeedback(`Produit non trouvé (${code}) — créez sa fiche ci-dessous.`);
+      }
+    },
+    [activeProducts, handleOpenEdit]
+  );
+
+  useHardwareBarcodeScanner(handleStockBarcodeDetected, {
+    enabled: !editingProduct && !isAddingNew && !showNouvelArrivage && !showFournisseurs && !scannerOpen,
+  });
 
   // Capture CAMÉRA in-app Capacitor pour l'édition de produit
   const handleCameraEditPhoto = async () => {
@@ -593,7 +643,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
 
   // Enregistrer les modifications de l'article (Bouton Enregistrer bleu = Boutique, bouton gris = En magasin)
   const saveEditProduct = async (targetEnMagasin: boolean) => {
-    if (!editingProduct) return;
+    if (!editingProduct || saveLockRef.current || isSaving) return;
 
     if (!editNom.trim()) {
       alert('Le nom de l\'article est obligatoire.');
@@ -629,11 +679,13 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     }
 
     const wasEnMagasin = isProductEnMagasin(editingProduct);
+    saveLockRef.current = true;
     setIsSaving(true);
     try {
       const updatedFields: Partial<Produit> = {
         nom: editNom.trim(),
         categorie: editCategorie.trim(),
+        code_barre: normalizeBarcode(editCodeBarre) || null,
         prix_vente: numVente,
         prix_achat: numAchat,
         stock_qte: numQte,
@@ -716,6 +768,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       console.error('Erreur update produit:', err);
       alert('Erreur lors de la mise à jour.');
     } finally {
+      saveLockRef.current = false;
       setIsSaving(false);
     }
   };
@@ -727,8 +780,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
 
   // Déplacement rapide en 1 clic (+ confirmation) : En magasin -> Boutique
   const handleConfirmPutInBoutique = async () => {
-    if (!productToPutInBoutique) return;
+    if (!productToPutInBoutique || saveLockRef.current || isSaving) return;
     const prod = productToPutInBoutique;
+    saveLockRef.current = true;
     setIsSaving(true);
     try {
       await db.produits.update(prod.id, { en_magasin: false });
@@ -759,6 +813,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       console.error('Erreur déplacement vers boutique:', err);
       alert('Erreur lors du déplacement vers la boutique.');
     } finally {
+      saveLockRef.current = false;
       setIsSaving(false);
     }
   };
@@ -790,6 +845,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
 
   // Enregistrer un nouveau produit (enMagasin=false : Boutique+Vendre, enMagasin=true : En magasin uniquement)
   const saveNewProduct = async (enMagasin: boolean) => {
+    if (saveLockRef.current || isSaving) return;
     if (!newNom.trim()) {
       alert('Le nom du produit est obligatoire.');
       return;
@@ -829,6 +885,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       return;
     }
 
+    saveLockRef.current = true;
     setIsSaving(true);
     try {
       const prodId = 'prod-' + Date.now();
@@ -850,6 +907,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
         patron_id: mainStoreId || patron.id,
         nom: newNom.trim(),
         categorie: newCategorie.trim(),
+        code_barre: normalizeBarcode(newCodeBarre) || null,
         prix_vente: numVente,
         prix_achat: numAchat,
         stock_qte: numQte,
@@ -873,6 +931,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             patron_id: mainStoreId || patron.id,
             nom: newProd.nom,
             categorie: newProd.categorie,
+            code_barre: newProd.code_barre ?? null,
             prix_vente: newProd.prix_vente,
             prix_achat: newProd.prix_achat,
             stock_qte: newProd.stock_qte,
@@ -894,6 +953,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
           console.error('[StockScreen] Erreur Supabase:', insertErr);
           if (String(insertErr?.code || '') !== '23503') {
             alert(`Erreur Supabase: ${insertErr.message}`);
+            saveLockRef.current = false;
             setIsSaving(false);
             return;
           }
@@ -950,6 +1010,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       setIsAddingNew(false);
       setNewNom('');
       setNewCategorie('');
+      setNewCodeBarre('');
       setNewPrixAchat('');
       setNewPrixVente('');
       setNewStockQte('10');
@@ -964,6 +1025,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     } catch (err) {
       console.error('Erreur ajout produit:', err);
     } finally {
+      saveLockRef.current = false;
       setIsSaving(false);
     }
   };
@@ -1107,13 +1169,13 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             type="button"
             onClick={async () => {
               if (!canAddArticle(patron, currentTotalArticles)) {
-                const limitMsg =
-                  currentLimites.plan === 'populaire'
-                    ? "Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles."
-                    : currentLimites.plan === 'pro'
-                    ? "Tu as atteint la limite de 600 articles de l'abonnement Pro."
-                    : "Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.";
-                const targetPlan = currentLimites.plan === 'essai' ? 'populaire' : 'pro';
+                const limitMsg = getArticleLimitMessage(currentLimites.plan);
+                const targetPlan =
+                  currentLimites.plan === 'essai'
+                    ? 'populaire'
+                    : currentLimites.plan === 'populaire'
+                    ? 'populaire_avance'
+                    : 'pro';
                 alert(limitMsg);
                 if (onOpenSubscriptionModal) {
                   onOpenSubscriptionModal(targetPlan, limitMsg);
@@ -1138,7 +1200,11 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 <Lock className="w-5 h-5 text-amber-700" />
                 <span>+ AJOUTER ARTICLE</span>
                 <span className="bg-amber-400 text-amber-950 text-[10px] px-2 py-0.5 rounded-full font-black uppercase shadow-sm">
-                  {currentLimites.plan === 'essai' ? 'POPULAIRE' : 'PRO'}
+                  {currentLimites.plan === 'essai'
+                    ? 'POPULAIRE'
+                    : currentLimites.plan === 'populaire'
+                    ? 'AVANCÉ'
+                    : 'PRO'}
                 </span>
               </>
             )}
@@ -1176,16 +1242,34 @@ export const StockScreen: React.FC<StockScreenProps> = ({
               );
             })}
           </div>
-          <div className="relative">
-            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Rechercher un article dans le stock..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-200 bg-gray-50 text-sm font-bold text-gray-900 focus:outline-none focus:border-emerald-500"
-            />
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Rechercher un article dans le stock..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-200 bg-gray-50 text-sm font-bold text-gray-900 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              title="Scanner un code-barres"
+              aria-label="Scanner un code-barres"
+              className="w-10 h-10 rounded-xl bg-gray-100 hover:bg-gray-200 border border-gray-300 text-gray-700 flex items-center justify-center shrink-0 transition cursor-pointer"
+            >
+              <ScanBarcode className="w-4 h-4" />
+            </button>
           </div>
+          <BarcodeScannerModal
+            open={scannerOpen}
+            title="Scanner un article"
+            placeholder="Saisir le code-barres..."
+            onClose={() => setScannerOpen(false)}
+            onDetected={handleStockBarcodeDetected}
+          />
         </div>
       )}
 
@@ -1197,15 +1281,17 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             type="button"
             onClick={() => {
               if (!canAddArticle(patron, currentTotalArticles)) {
-                const limitMsg =
-                  currentLimites.plan === 'populaire'
-                    ? "Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles."
-                    : currentLimites.plan === 'pro'
-                    ? "Tu as atteint la limite de 600 articles de l'abonnement Pro."
-                    : "Limite atteinte - Essai gratuit = 7 articles max. Passez à Populaire pour 150 articles.";
+                const limitMsg = getArticleLimitMessage(currentLimites.plan);
                 alert(limitMsg);
                 if (onOpenSubscriptionModal) {
-                  onOpenSubscriptionModal(currentLimites.plan === 'essai' ? 'populaire' : 'pro', limitMsg);
+                  onOpenSubscriptionModal(
+                    currentLimites.plan === 'essai'
+                      ? 'populaire'
+                      : currentLimites.plan === 'populaire'
+                      ? 'populaire_avance'
+                      : 'pro',
+                    limitMsg
+                  );
                 }
                 return;
               }
@@ -1350,6 +1436,19 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-black text-gray-600 mb-1">
+                  Code-barres / QR (optionnel) :
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex : 6194001234567"
+                  value={editCodeBarre}
+                  onChange={(e) => setEditCodeBarre(e.target.value)}
+                  className="w-full text-sm font-bold p-2.5 rounded-2xl border border-gray-300 focus:border-[#0984E3] focus:outline-none bg-gray-50 text-gray-900 font-mono"
+                />
+              </div>
+
               {/* Quantité & Seuil alerte */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1449,6 +1548,8 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                       <img
                         src={editPhotoUrl}
                         alt="Aperçu"
+                        loading="lazy"
+                        decoding="async"
                         className="w-20 h-20 rounded-2xl object-cover border-2 border-gray-300 shadow-sm flex-shrink-0"
                       />
                       <span className="text-xs font-bold text-gray-500">Photo actuelle</span>
@@ -1662,6 +1763,19 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-black text-gray-600 mb-1">
+                  Code-barres / QR (optionnel) :
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex : 6194001234567"
+                  value={newCodeBarre}
+                  onChange={(e) => setNewCodeBarre(e.target.value)}
+                  className="w-full text-sm font-bold p-2.5 rounded-2xl border border-gray-300 focus:border-emerald-500 focus:outline-none bg-gray-50 text-gray-900 font-mono"
+                />
+              </div>
+
               <div className="space-y-2.5">
                 <div>
                   <label className="block text-sm font-black text-gray-800 mb-1">
@@ -1760,6 +1874,8 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                       <img
                         src={newPhotoUrl}
                         alt="Aperçu"
+                        loading="lazy"
+                        decoding="async"
                         className="w-20 h-20 rounded-2xl object-cover border-2 border-emerald-400 shadow-sm flex-shrink-0"
                       />
                       <span className="text-xs font-bold text-emerald-700">Photo sélectionnée</span>

@@ -1,7 +1,7 @@
 import { db } from './db';
 import { supabase } from './supabase';
 import { queueSyncItem } from './sync';
-import { isSubscriptionExpired } from './checkLimits';
+import { isSubscriptionExpired, classifyPlanString, getLimites, getEffectivePlanSync } from './checkLimits';
 import { verifyPin } from './security';
 import type { Patron, Produit, Employe } from './types';
 import { boutiqueToPatron, getActiveBoutiqueId } from './deviceAuth';
@@ -9,12 +9,36 @@ import { ensurePatronExistsInSupabase } from './supabaseHelper';
 
 export { getActiveBoutiqueId };
 
-export const PRO_MAX_ARTICLES = 600;
+export const POPULAIRE_AVANCE_MAX_ARTICLES = 400;
+export const POPULAIRE_AVANCE_MAX_EMPLOYEES = 7;
+export const POPULAIRE_AVANCE_MAX_BOUTIQUES = 2;
+
+export const PRO_MAX_ARTICLES = 1000;
 export const PRO_MAX_EMPLOYEES = 15;
-export const PRO_MAX_BOUTIQUES = 3;
+export const PRO_MAX_BOUTIQUES = 4;
 
 /**
- * Vérifie si le patron a un abonnement Pro actif (6 mois ou 12 mois)
+ * Vérifie si le patron a un abonnement Populaire Avancé actif (2 boutiques, pas de micro)
+ */
+export function isPopulaireAvanceActive(patron?: Patron | null): boolean {
+  if (!patron) return false;
+  if (isSubscriptionExpired(patron)) return false;
+  return getEffectivePlanSync(patron) === 'populaire_avance';
+}
+
+/**
+ * Vérifie si le patron a droit au multi-boutique (Populaire Avancé = 2 max, Boutique Pro Premium = 4 max)
+ */
+export function canUseMultiBoutique(patron?: Patron | null): boolean {
+  if (!patron) return false;
+  if (isSubscriptionExpired(patron)) return false;
+  const plan = getEffectivePlanSync(patron);
+  return plan === 'populaire_avance' || plan === 'pro';
+}
+
+/**
+ * Vérifie si le patron a un abonnement Boutique Pro Premium actif (micro vocal + 4 boutiques)
+ * RÈGLE CRITIQUE : exclut STRICTEMENT Populaire et Populaire Avancé (pas de micro en Avancé).
  */
 export function isProActive(patron?: Patron | null): boolean {
   if (!patron) return false;
@@ -27,9 +51,12 @@ export function isProActive(patron?: Patron | null): boolean {
   if (
     plan.includes('populaire') ||
     forfait.includes('populaire') ||
+    plan.includes('avance') ||
+    forfait.includes('avance') ||
     plan.includes('prolonge') ||
     forfait.includes('prolonge') ||
-    forfait.includes('16500')
+    forfait.includes('16500') ||
+    forfait.includes('33000')
   ) {
     return false;
   }
@@ -45,8 +72,9 @@ export function isProActive(patron?: Patron | null): boolean {
 }
 
 /**
- * Vérifie si le patron ou l'une de ses boutiques est PRO (50.000 F 6 mois ou 90.000 F 1 an)
+ * Vérifie si le patron ou l'une de ses boutiques est PRO (ancien ou nouveau tarif).
  * Règle d'or : si une boutique du patron est PRO, TOUTES ses boutiques sont PRO.
+ * Ne confond jamais Populaire ni Populaire Avancé avec PRO.
  */
 export async function isPatronGloballyPro(patron?: Patron | null): Promise<boolean> {
   if (!patron) return false;
@@ -62,12 +90,7 @@ export async function isPatronGloballyPro(patron?: Patron | null): Promise<boole
         .or(orFilter);
 
       if (btqs && btqs.length > 0) {
-        const found = btqs.some((b) => {
-          const p = (b.plan || '').toLowerCase().trim();
-          const amt = Number(b.last_payment_amount) || 0;
-          if (p.includes('populaire') || p.includes('16500') || p.includes('prolonge')) return false;
-          return p === 'pro' || p.startsWith('pro_') || (p.includes('pro') && !p.includes('prolonge')) || amt >= 50000;
-        });
+        const found = btqs.some((b) => classifyPlanString(b.plan, b.last_payment_amount) === 'pro');
         if (found) {
           patron.isProActive = true;
           patron.subscription_status = 'pro';
@@ -125,8 +148,9 @@ export async function getOwnerStores(ownerOrAnyStoreId: string): Promise<Patron[
             mapped.parentId = isSub ? mainStoreId : null;
             mapped.ownerId = mainStoreId;
             mapped.patron_id = mainStoreId;
-            mapped.isProActive = b.plan === 'pro';
-            mapped.maxBoutiques = PRO_MAX_BOUTIQUES;
+            const bEff = classifyPlanString(b.plan, b.last_payment_amount);
+            mapped.isProActive = bEff === 'pro';
+            mapped.maxBoutiques = getLimites(bEff).maxBoutiques;
             await db.patrons.put(mapped);
           }
           all = await db.patrons.toArray();
@@ -144,13 +168,17 @@ export async function getOwnerStores(ownerOrAnyStoreId: string): Promise<Patron[
         (p as any).patron_id === mainStoreId
     );
 
-    // Si la principale n'a pas type='MAIN', on le précise
+    const mainStore = stores.find((s) => s.id === mainStoreId) || stores[0];
+    const ownerPlan = mainStore ? getEffectivePlanSync(mainStore) : 'essai';
+    const ownerMaxBoutiques = getLimites(ownerPlan).maxBoutiques;
+    const ownerIsPro = ownerPlan === 'pro';
+
     return stores.map((s) => ({
       ...s,
       type: s.id !== mainStoreId ? ('SUB' as const) : ('MAIN' as const),
       parentId: s.id !== mainStoreId ? mainStoreId : null,
-      maxBoutiques: PRO_MAX_BOUTIQUES,
-      isProActive: true,
+      maxBoutiques: ownerMaxBoutiques,
+      isProActive: ownerIsPro,
     }));
   } catch (err) {
     console.warn('[MesBoutiques] Erreur lecture stores:', err);
@@ -159,7 +187,7 @@ export async function getOwnerStores(ownerOrAnyStoreId: string): Promise<Patron[
 }
 
 /**
- * RÈGLE D'OR : Calcule le total d'articles actifs (non supprimés) par patron_id, TOUTES boutiques réunies (<= 600)
+ * RÈGLE D'OR : Calcule le total d'articles actifs (non supprimés) par patron_id, TOUTES boutiques réunies (400 Avancé / 1000 Pro)
  */
 export async function getTotalArticleCount(ownerOrAnyStoreId: string): Promise<number> {
   try {
@@ -212,7 +240,7 @@ export async function getTotalArticleCount(ownerOrAnyStoreId: string): Promise<n
 }
 
 /**
- * Vérifie si on peut ajouter un article pour Pro (<= 600 actifs au total TOUTES boutiques du patron réunies)
+ * Vérifie si on peut ajouter un article pour Pro (<= 1000 actifs au total TOUTES boutiques du patron réunies)
  */
 export async function canAddArticlePro(
   ownerOrAnyStoreId: string
@@ -226,12 +254,12 @@ export async function canAddArticlePro(
     max: PRO_MAX_ARTICLES,
     message: allowed
       ? undefined
-      : `Tu as atteint la limite de ${PRO_MAX_ARTICLES} articles de l'abonnement Pro.`,
+      : `Limite atteinte (${PRO_MAX_ARTICLES} articles au total pour l'abonnement Boutique Pro Premium).`,
   };
 }
 
 /**
- * Calcule le total d'employés actifs toutes boutiques réunies (<= 10) par patron_id
+ * Calcule le total d'employés actifs toutes boutiques réunies (<= 15) par patron_id
  */
 export async function getTotalEmployeeCount(ownerOrAnyStoreId: string): Promise<number> {
   try {
@@ -298,12 +326,15 @@ export async function canAddEmployeePro(
     max: PRO_MAX_EMPLOYEES,
     message: allowed
       ? undefined
-      : `Tu as atteint la limite de ${PRO_MAX_EMPLOYEES} vendeurs de l'abonnement Pro.`,
+      : `Limite atteinte (${PRO_MAX_EMPLOYEES} employés au total pour l'abonnement Boutique Pro Premium).`,
   };
 }
 
 /**
- * CRÉATION D'UNE SOUS-BOUTIQUE (Pro uniquement, max 3)
+ * CRÉATION D'UNE SOUS-BOUTIQUE
+ * - Essai / Populaire : 1 boutique max (refusée avec message clair)
+ * - Populaire Avancé : 2 boutiques max (3e refusée avec proposition Boutique Pro Premium)
+ * - Boutique Pro Premium : 4 boutiques max (5e refusée avec message clair)
  */
 export async function createSubBoutique({
   mainPatron,
@@ -315,13 +346,30 @@ export async function createSubBoutique({
   try {
     const mainStoreId = getMainStoreId(mainPatron);
     const currentStores = await getOwnerStores(mainStoreId);
+    const ownerPlan = getEffectivePlanSync(mainPatron);
+    const ownerLimits = getLimites(ownerPlan);
+    const maxAllowed = ownerLimits.maxBoutiques;
 
-    if (currentStores.length >= PRO_MAX_BOUTIQUES) {
+    if (ownerPlan === 'essai' || ownerPlan === 'populaire') {
       return {
         success: false,
-        error: `Limite de ${PRO_MAX_BOUTIQUES} boutiques atteinte pour votre forfait Pro.`,
+        error:
+          "Votre forfait actuel (1 boutique max) ne permet pas d'ouvrir une 2e boutique. Passez à Populaire Avancé (2 boutiques) ou Boutique Pro Premium (4 boutiques).",
       };
     }
+
+    if (currentStores.length >= maxAllowed) {
+      return {
+        success: false,
+        error:
+          ownerPlan === 'populaire_avance'
+            ? `Limite de ${maxAllowed} boutiques atteinte pour Populaire Avancé. Passez à Boutique Pro Premium pour ouvrir jusqu'à ${PRO_MAX_BOUTIQUES} boutiques.`
+            : `Limite de ${maxAllowed} boutiques atteinte pour votre forfait Boutique Pro Premium.`,
+      };
+    }
+
+    const inheritedPlan = ownerPlan === 'pro' ? 'pro' : 'populaire_avance';
+    const isProPlan = inheritedPlan === 'pro';
 
     const nextIndex = currentStores.length + 1;
     const finalNom = (nom || `Boutique ${nextIndex}`).trim();
@@ -336,7 +384,7 @@ export async function createSubBoutique({
     const subSubEnd = mainPatron.subscription_end_date || mainPatron.fin_abonnement || (mainPatron as any).subscription_end || nowIso;
     const isAnnual = Boolean((mainPatron as any).has_paid_annuel);
 
-    // 1. Synchronisation obligatoire avec Supabase table 'boutiques' (Règle d'or: bloque si échec)
+    // 1. Synchronisation obligatoire avec Supabase table 'boutiques'
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       await ensurePatronExistsInSupabase(mainStoreId, mainPatron);
 
@@ -345,7 +393,7 @@ export async function createSubBoutique({
         nom_boutique: finalNom,
         nom: finalNom,
         proprietaire: mainPatron.nom || 'Patron',
-        patron_id: mainStoreId, // Regroupement sous le même patron_id
+        patron_id: mainStoreId,
         email: mainPatron.email || '',
         telephone: mainPatron.telephone || '',
         whatsapp_number: (mainPatron as any).whatsapp_number || mainPatron.telephone || '',
@@ -354,12 +402,12 @@ export async function createSubBoutique({
         referral_code: null,
         referred_by_code: null,
         referred_by: null,
-        plan: 'pro', // Hérite strictement du plan PRO
+        plan: inheritedPlan,
         status: 'active',
         is_active: true,
-        has_paid_annuel: false, // Jamais déclencher parrainage sur boutique secondaire
-        subscription_end_date: subSubEnd, // Même date d'expiration
-        subscription_end: subSubEnd, // Même date d'expiration
+        has_paid_annuel: false,
+        subscription_end_date: subSubEnd,
+        subscription_end: subSubEnd,
         last_payment_amount: 0,
         solde: 0,
         created_at: nowIso,
@@ -383,7 +431,7 @@ export async function createSubBoutique({
           pin_code: mainPatron.pin_code || mainPatron.code_pin,
           code_pin: mainPatron.pin_code || mainPatron.code_pin,
           telephone: mainPatron.telephone || '',
-          subscription_status: 'pro',
+          subscription_status: inheritedPlan,
           solde: 0,
           referred_by: null,
           date_inscription: mainPatron.date_inscription || mainPatron.created_at || nowIso,
@@ -401,13 +449,13 @@ export async function createSubBoutique({
       ownerId: mainStoreId,
       patron_id: mainStoreId,
       type: 'SUB',
-      subscription_status: 'pro',
-      current_plan: 'pro',
-      isProActive: true,
+      subscription_status: inheritedPlan,
+      current_plan: inheritedPlan,
+      isProActive: isProPlan,
       has_paid_annuel: isAnnual,
       subscription_end_date: subSubEnd,
       abonnement_expire: subSubEnd,
-      maxBoutiques: PRO_MAX_BOUTIQUES,
+      maxBoutiques: maxAllowed,
       created_at: nowIso,
     };
 

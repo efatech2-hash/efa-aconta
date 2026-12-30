@@ -1,7 +1,7 @@
 export type Role = 'patron' | 'vendeuse' | 'vendeur' | 'caissier' | 'gerant';
 export type EmployeRole = 'caissier' | 'vendeur' | 'gerant';
 export type Genre = 'femme' | 'homme';
-export type SubscriptionStatus = 'trial' | 'free' | 'populaire' | 'pro' | 'expired';
+export type SubscriptionStatus = 'trial' | 'free' | 'populaire' | 'populaire_avance' | 'pro' | 'expired';
 
 export interface CurrentUser {
   id: string;
@@ -36,7 +36,7 @@ export interface Patron {
   trial_start_date?: string;
   trial_end_date?: string;
   subscription_status?: SubscriptionStatus;
-  current_plan?: SubscriptionStatus; // Forfait actuel: 'free' | 'trial' | 'populaire' | 'pro' | 'expired'
+  current_plan?: SubscriptionStatus; // Forfait actuel: 'free' | 'trial' | 'populaire' | 'populaire_avance' | 'pro' | 'expired'
   subscription_end_date?: string;
   fin_abonnement?: string;
   forfait?: string;
@@ -54,7 +54,7 @@ export interface Patron {
   proExpiresAt?: string | null; // date expiration Pro
   parentId?: string | null; // null = boutique principale, ID = boutique parente
   type?: 'MAIN' | 'SUB'; // MAIN = boutique principale, SUB = sous-boutique
-  maxBoutiques?: number; // max boutiques permises (default 3 pour Pro)
+  maxBoutiques?: number; // max boutiques permises (1 Populaire, 2 Populaire Avancé, 4 Pro)
   ownerId?: string; // ID du patron propriétaire
   patron_id?: string; // ID du patron principal en base
   isSubOfPro?: boolean; // Boutique 2 ou 3 rattachée à un compte PRO
@@ -116,6 +116,7 @@ export interface Produit {
   prix_05?: number | null; // Prix total fixé (optionnel) pour exactement 0,5 unité
   prix_025?: number | null; // Prix total fixé (optionnel) pour exactement 0,25 unité
   categorie?: string; // Correction 5: catégorie article
+  code_barre?: string | null; // Optionnel: code-barres / QR produit
   en_magasin?: boolean; // Mod 11: true = en réserve/magasin (invisible dans Vendre, compte dans le quota)
   is_exemple?: boolean; // Marqueur pour produits de démonstration
   status?: 'active' | 'deleted' | string;
@@ -259,11 +260,12 @@ export interface HistoriqueAction {
   action_type: ActionType;
   description: string;
   montant?: number;
+  ticket_id?: string | null; // Lien vers le ticket de vente pour reçu/facture/QR
   date_heure?: string;
   created_at: string; // ISO UTC format
 }
 
-export type SubscriptionPlan = 'free' | 'trial' | 'populaire' | 'pro' | 'expired';
+export type SubscriptionPlan = 'free' | 'trial' | 'populaire' | 'populaire_avance' | 'pro' | 'expired';
 
 export interface SubscriptionFeatures {
   voix_efa: boolean;
@@ -282,10 +284,10 @@ export interface SubscriptionRecord {
   patron_id: string;
   plan: SubscriptionPlan;
   status: 'active' | 'trial' | 'expired' | 'canceled';
-  limit_articles: number; // 7, 150, 600
-  limit_vendeurs: number; // 1, 7, 15
-  limit_appareils: number; // 1, 5, 10
-  limit_boutiques: number; // 1, 1, 3
+  limit_articles: number; // 7, 150, 400, 1000
+  limit_vendeurs: number; // 1, 5, 7, 15
+  limit_appareils: number; // 1, 5, 6, 10
+  limit_boutiques: number; // 1, 1, 2, 4
   features: SubscriptionFeatures;
   expires_at?: string;
   created_at: string;

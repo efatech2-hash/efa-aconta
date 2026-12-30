@@ -24,6 +24,7 @@ import {
 } from '../lib/inventaire';
 import { formatMontantExactFr, formatQtyFr, round2 } from '../lib/accord';
 import { BoutonRetour } from './BoutonRetour';
+import { SanteFinanciereCard } from './SanteFinanciereCard';
 
 interface InventaireViewProps {
   patron: Patron;
@@ -33,6 +34,9 @@ interface InventaireViewProps {
   depenses: Depense[];
   onBackToHistorique: () => void;
 }
+
+const inventaireFetchCache = new Map<string, number>();
+const INVENTAIRE_CACHE_TTL_MS = 45000;
 
 export const InventaireView: React.FC<InventaireViewProps> = ({
   patron,
@@ -68,10 +72,15 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
     setRemoteDepenses(null);
   }, [activeBoutiqueId]);
 
-  // Lecture Supabase strictement scopée par activeBoutiqueId (100% indépendante des autres boutiques)
+  // Lecture Supabase strictement scopée par activeBoutiqueId (cache court 45s anti-rechargement egress)
   useEffect(() => {
     if (typeof navigator === 'undefined' || !navigator.onLine) return;
     if (isFetchingRef.current) return;
+    const lastFetched = inventaireFetchCache.get(activeBoutiqueId) || 0;
+    const hasLocalProps = products.length > 0 || ventes.length > 0 || depenses.length > 0;
+    if (hasLocalProps && Date.now() - lastFetched < INVENTAIRE_CACHE_TTL_MS) {
+      return;
+    }
     let mounted = true;
     isFetchingRef.current = true;
     setIsRefreshingRemote(true);
@@ -89,6 +98,7 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
           supabase.from('transactions').select('*').eq('boutique_id', activeBoutiqueId),
           supabase.from('depenses').select('*').eq('boutique_id', activeBoutiqueId),
         ]);
+        inventaireFetchCache.set(activeBoutiqueId, Date.now());
 
         if (!mounted) return;
 
@@ -664,6 +674,18 @@ export const InventaireView: React.FC<InventaireViewProps> = ({
             </div>
           )}
         </>
+      )}
+
+      {/* Santé financière partagée (même composant et même calcul que Mon Argent, rôles inchangés) */}
+      {report.canViewFinances && (
+        <SanteFinanciereCard
+          nomBoutique={boutiqueNom}
+          boutiqueId={activeBoutiqueId}
+          products={effectiveProducts}
+          ventes={effectiveVentes}
+          depenses={effectiveDepenses}
+          defaultPeriode={periode}
+        />
       )}
 
       {/* Feedback PDF */}

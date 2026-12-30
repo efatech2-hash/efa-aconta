@@ -12,13 +12,16 @@ import { BoutonRetour } from './BoutonRetour';
 import { supabase } from '../lib/supabase';
 import { db } from '../lib/db';
 import { getActiveBoutiqueId } from '../lib/deviceAuth';
-import { canDownloadSaleReceipt, downloadSaleReceiptPDF } from '../lib/receiptPdf';
+import { canDownloadSaleReceipt, buildSaleReceiptData, type SaleReceiptData } from '../lib/receiptPdf';
+import { ReceiptActionModal } from './ReceiptActionModal';
 
 interface MesVentesScreenProps {
   currentUser: CurrentUser;
   ventes: Vente[];
   boutiqueId?: string;
   nomBoutique?: string;
+  boutiqueAdresse?: string;
+  boutiqueTelephone?: string;
   onBack: () => void;
 }
 
@@ -38,26 +41,32 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
   ventes,
   boutiqueId,
   nomBoutique,
+  boutiqueAdresse,
+  boutiqueTelephone,
   onBack,
 }) => {
   const accord = getAccord(currentUser.genre);
   const [remoteSales, setRemoteSales] = useState<Vente[] | null>(null);
+  const [receiptModalData, setReceiptModalData] = useState<SaleReceiptData | null>(null);
   const activeBoutiqueId = boutiqueId || getActiveBoutiqueId();
 
-  // Charger directement les ventes depuis Supabase pour cet employé dans la boutique active
+  // Charger directement les ventes récentes (48h) depuis Supabase pour cet employé dans la boutique active
+  // (L'écran n'affiche que les ventes du jour ; l'historique long reste accessible dans Historique.)
   const fetchMySales = async () => {
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       try {
+        const sinceIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
         let query = supabase
           .from('ventes')
           .select('*')
-          .or(`vendu_par_id.eq.${currentUser.id},employee_id.eq.${currentUser.id}`);
+          .or(`vendu_par_id.eq.${currentUser.id},employee_id.eq.${currentUser.id}`)
+          .gte('date', sinceIso);
 
         if (activeBoutiqueId) {
           query = query.eq('boutique_id', activeBoutiqueId);
         }
 
-        const { data, error } = await query.order('date', { ascending: false });
+        const { data, error } = await query.order('date', { ascending: false }).limit(200);
 
         if (!error && data) {
           setRemoteSales(data.map((v) => ({
@@ -92,19 +101,29 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
     setRemoteSales(null);
     fetchMySales();
 
-    // Abonnement Supabase Realtime
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleFetch = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        fetchMySales();
+      }, 1000);
+    };
+
+    // Abonnement Supabase Realtime filtré STRICTEMENT à la boutique active
+    const filter = activeBoutiqueId ? `boutique_id=eq.${activeBoutiqueId}` : undefined;
     const channel = supabase
       .channel(`mes_ventes_realtime_${currentUser.id}_${activeBoutiqueId}`)
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'ventes' },
-        () => {
-          fetchMySales();
-        }
+        filter
+          ? { event: '*', schema: 'public', table: 'ventes', filter }
+          : { event: '*', schema: 'public', table: 'ventes' },
+        scheduleFetch
       )
       .subscribe();
 
     return () => {
+      if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
     };
   }, [currentUser.id, activeBoutiqueId]);
@@ -209,7 +228,7 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
                     </span>
                   </div>
 
-                  {/* MODIFICATION 12 : Téléchargement reçu PDF de SES PROPRES ventes uniquement (pas de bouton suppression) */}
+                  {/* Ticket / Facture / Imprimer / PDF de SES PROPRES ventes uniquement (aucun bouton suppression) */}
                   {canDownloadSaleReceipt(currentUser, v, activeBoutiqueId) && (
                     <button
                       type="button"
@@ -217,20 +236,22 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
                         if (!canDownloadSaleReceipt(currentUser, v, activeBoutiqueId)) return;
                         try {
                           const localFallbackSale = (await db.ventes.get(v.id)) || null;
-                          downloadSaleReceiptPDF(v, {
+                          const receipt = buildSaleReceiptData(v, {
                             nomBoutique: nomBoutique || 'MA BOUTIQUE',
+                            boutiqueAdresse,
+                            boutiqueTelephone,
                             allSales: mySalesToday,
                             localFallbackSale,
                             sellerRoleLabel: roleLabel,
                           });
+                          setReceiptModalData(receipt);
                         } catch (err) {
-                          console.error('[MesVentes] Erreur téléchargement reçu PDF:', err);
-                          alert('Impossible de générer le reçu PDF pour cette vente.');
+                          console.error('[MesVentes] Erreur préparation reçu:', err);
                         }
                       }}
                       className="p-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0984E3] border border-blue-200 active:scale-95 transition cursor-pointer"
-                      title="Télécharger le reçu PDF"
-                      aria-label="Télécharger le reçu PDF"
+                      title="Ticket / Facture / Imprimer"
+                      aria-label="Ticket / Facture / Imprimer"
                     >
                       <Download className="w-5 h-5" />
                     </button>
@@ -241,6 +262,12 @@ export const MesVentesScreen: React.FC<MesVentesScreenProps> = ({
           </div>
         )}
       </div>
+
+      <ReceiptActionModal
+        open={receiptModalData !== null}
+        data={receiptModalData}
+        onClose={() => setReceiptModalData(null)}
+      />
     </div>
   );
 };

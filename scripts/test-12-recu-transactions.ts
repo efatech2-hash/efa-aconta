@@ -245,10 +245,10 @@ test('Test Rôles: Patron / Gérant / Caissier vs Vendeur vs autre boutique', ()
 // =========================================================================
 test('Test UI MonArgentScreen: reçu gauche, suppression droite (Patron seul), 24h inchangé', () => {
   const src = read('src/components/MonArgentScreen.tsx');
-  assert.ok(src.includes('downloadSaleReceiptPDF'), 'Utilise downloadSaleReceiptPDF');
+  assert.ok(src.includes('buildSaleReceiptData') && src.includes('ReceiptActionModal'), 'Utilise buildSaleReceiptData + ReceiptActionModal');
   assert.ok(src.includes('canDownloadSaleReceipt(currentUser, v, activeBoutiqueId)'), 'Garde rôle/boutique présent');
 
-  const downloadIdx = src.indexOf('aria-label="Télécharger le reçu PDF"');
+  const downloadIdx = src.indexOf('aria-label="Ticket / Facture / Imprimer"');
   const deleteIdx = src.indexOf('aria-label="Annuler/Supprimer cette vente"');
   assert.ok(downloadIdx > 0 && deleteIdx > downloadIdx, 'Bouton téléchargement placé à GAUCHE du bouton suppression');
   assert.ok(src.includes('gap-4 pl-1'), 'Espace clair anti-fausse-touche entre téléchargement et suppression');
@@ -259,7 +259,7 @@ test('Test UI MonArgentScreen: reçu gauche, suppression droite (Patron seul), 2
 
 test('Test UI MesVentesScreen & App.tsx: Vendeur télécharge ses propres ventes sans suppression ni Mon Argent', () => {
   const mesVentesSrc = read('src/components/MesVentesScreen.tsx');
-  assert.ok(mesVentesSrc.includes('downloadSaleReceiptPDF'));
+  assert.ok(mesVentesSrc.includes('buildSaleReceiptData') && mesVentesSrc.includes('ReceiptActionModal'));
   assert.ok(mesVentesSrc.includes('canDownloadSaleReceipt(currentUser, v, activeBoutiqueId)'));
   assert.equal(mesVentesSrc.includes('Trash2'), false, 'Aucun bouton suppression dans MesVentesScreen');
 

@@ -6,6 +6,7 @@ import { PROFILE_PHOTOS_BUCKET } from '../src/lib/productStorage';
 import { db } from '../src/lib/db';
 import {
   getLimites,
+  PLAN_CONFIGS,
   isBoutiquePro,
   canAddArticle,
   canAddVendeur,
@@ -14,9 +15,16 @@ import {
   getTotalEmployesCountByPatron,
   checkCanAddProduct,
   checkCanAddEmploye,
+  getArticleLimitMessage,
+  getEmployeLimitMessage,
   getRemainingTrialDays,
   isSubscriptionExpired,
 } from '../src/lib/checkLimits';
+import {
+  PRO_MAX_ARTICLES,
+  PRO_MAX_BOUTIQUES,
+  PRO_MAX_EMPLOYEES,
+} from '../src/lib/mesBoutiques';
 import { checkAndGiveReferralBonus, computePreservedParrainBonusUpdate } from '../src/lib/ambassadeur';
 import { atomicDecrementProductStock } from '../src/lib/supabaseHelper';
 import { COUNTRY_CODES, formatPhoneWithCountryCode, validatePhoneNumber } from '../src/lib/countryCodes';
@@ -89,9 +97,24 @@ async function runTests() {
   // 2. FIX 2 : Limites exactes + règle dépassement strict + comptage boutique active sans supprimés + date_inscription
   const essaiLim = getLimites('essai');
   assert.deepEqual(
-    { maxArticles: essaiLim.maxArticles, maxVendeurs: essaiLim.maxVendeurs, maxBoutiques: essaiLim.maxBoutiques },
-    { maxArticles: 7, maxVendeurs: 1, maxBoutiques: 1 }
+    {
+      maxArticles: essaiLim.maxArticles,
+      maxVendeurs: essaiLim.maxVendeurs,
+      maxAppareils: essaiLim.maxAppareils,
+      maxBoutiques: essaiLim.maxBoutiques,
+    },
+    {
+      maxArticles: PLAN_CONFIGS.trial.maxArticles,
+      maxVendeurs: PLAN_CONFIGS.trial.maxEmployes,
+      maxAppareils: PLAN_CONFIGS.trial.maxAppareils,
+      maxBoutiques: PLAN_CONFIGS.trial.maxBoutiques,
+    }
   );
+  assert.equal(essaiLim.maxArticles, 7);
+  assert.equal(essaiLim.maxVendeurs, 1);
+  assert.equal(essaiLim.maxAppareils, 1);
+  assert.equal(essaiLim.maxBoutiques, 1);
+  assert.equal(PLAN_CONFIGS.trial.hasVocal, false, 'Essai must NOT have micro vocal');
 
   const popLim = getLimites('populaire');
   assert.deepEqual(
@@ -101,8 +124,47 @@ async function runTests() {
       maxAppareils: popLim.maxAppareils,
       maxBoutiques: popLim.maxBoutiques,
     },
-    { maxArticles: 100, maxVendeurs: 3, maxAppareils: 3, maxBoutiques: 1 }
+    {
+      maxArticles: PLAN_CONFIGS.populaire.maxArticles,
+      maxVendeurs: PLAN_CONFIGS.populaire.maxEmployes,
+      maxAppareils: PLAN_CONFIGS.populaire.maxAppareils,
+      maxBoutiques: PLAN_CONFIGS.populaire.maxBoutiques,
+    }
   );
+  assert.equal(popLim.maxArticles, 150);
+  assert.equal(popLim.maxVendeurs, 5);
+  assert.equal(popLim.maxAppareils, 5);
+  assert.equal(popLim.maxBoutiques, 1);
+  assert.equal(PLAN_CONFIGS.populaire.hasVocal, false, 'Populaire must NOT have micro vocal');
+
+  // Garde-fou strict contre tout retour aux anciennes limites Populaire 100 / 3 / 3
+  assert.ok(
+    Number(popLim.maxArticles) !== 100 &&
+      Number(popLim.maxVendeurs) !== 3 &&
+      Number(popLim.maxAppareils) !== 3,
+    'Garde-fou strict : les anciennes limites Populaire (100 / 3 / 3) ne doivent plus revenir'
+  );
+
+  const popAvanceLim = getLimites('populaire_avance');
+  assert.deepEqual(
+    {
+      maxArticles: popAvanceLim.maxArticles,
+      maxVendeurs: popAvanceLim.maxVendeurs,
+      maxAppareils: popAvanceLim.maxAppareils,
+      maxBoutiques: popAvanceLim.maxBoutiques,
+    },
+    {
+      maxArticles: PLAN_CONFIGS.populaire_avance.maxArticles,
+      maxVendeurs: PLAN_CONFIGS.populaire_avance.maxEmployes,
+      maxAppareils: PLAN_CONFIGS.populaire_avance.maxAppareils,
+      maxBoutiques: PLAN_CONFIGS.populaire_avance.maxBoutiques,
+    }
+  );
+  assert.equal(popAvanceLim.maxArticles, 400);
+  assert.equal(popAvanceLim.maxVendeurs, 7);
+  assert.equal(popAvanceLim.maxAppareils, 6);
+  assert.equal(popAvanceLim.maxBoutiques, 2);
+  assert.equal(PLAN_CONFIGS.populaire_avance.hasVocal, false, 'Populaire Avancé must NOT have micro vocal');
 
   const proLim = getLimites('pro');
   assert.deepEqual(
@@ -112,10 +174,28 @@ async function runTests() {
       maxAppareils: proLim.maxAppareils,
       maxBoutiques: proLim.maxBoutiques,
     },
-    { maxArticles: 300, maxVendeurs: 10, maxAppareils: 5, maxBoutiques: 3 }
+    {
+      maxArticles: PRO_MAX_ARTICLES,
+      maxVendeurs: PRO_MAX_EMPLOYEES,
+      maxAppareils: PLAN_CONFIGS.pro.maxAppareils,
+      maxBoutiques: PRO_MAX_BOUTIQUES,
+    }
+  );
+  assert.equal(proLim.maxArticles, 1000);
+  assert.equal(proLim.maxVendeurs, 15);
+  assert.equal(proLim.maxAppareils, 10);
+  assert.equal(proLim.maxBoutiques, 4);
+  assert.equal(PLAN_CONFIGS.pro.hasVocal, true, 'Boutique Pro Premium MUST have micro vocal');
+
+  // Garde-fou strict contre tout retour aux anciennes limites Pro 300 / 10 / 5 / 3
+  assert.ok(
+    Number(proLim.maxArticles) !== 300 &&
+      Number(proLim.maxVendeurs) !== 10 &&
+      Number(proLim.maxBoutiques) !== 3,
+    'Garde-fou strict : les anciennes limites Pro (300 / 10 / 3) ne doivent plus revenir'
   );
 
-  // Populaire must NEVER be classified as Pro
+  // Populaire & Populaire Avancé must NEVER be classified as Pro
   const popPatron: Patron = {
     id: 'btq_pop_1',
     nom: 'Aminata',
@@ -133,7 +213,15 @@ async function runTests() {
   };
   assert.equal(isBoutiquePro(popPatron), false, 'Populaire must NOT be treated as Pro');
 
-  // Strict blocking: 1..7 pass, 8th blocks in essai; 1..100 pass, 101st blocks in populaire; 1..300 pass, 301st blocks in pro
+  const popAvancePatron: Patron = {
+    ...popPatron,
+    id: 'btq_pop_avance_1',
+    subscription_status: 'populaire_avance',
+    current_plan: 'populaire_avance',
+  };
+  assert.equal(isBoutiquePro(popAvancePatron), false, 'Populaire Avancé must NOT be treated as Pro');
+
+  // Strict blocking: 1..7 essai, 1..150 populaire, 1..400 populaire_avance, 1..1000 pro
   const essaiPatron: Patron = {
     ...popPatron,
     id: 'btq_essai_1',
@@ -146,10 +234,15 @@ async function runTests() {
   assert.equal(canAddVendeur(essaiPatron, 0), true, 'Essai: 1st vendeur (count=0) MUST pass');
   assert.equal(canAddVendeur(essaiPatron, 1), false, 'Essai: 2nd vendeur (count=1) MUST block');
 
-  assert.equal(canAddArticle(popPatron, 99), true, 'Populaire: 100th article (count=99) MUST pass');
-  assert.equal(canAddArticle(popPatron, 100), false, 'Populaire: 101st article (count=100) MUST block');
-  assert.equal(canAddVendeur(popPatron, 2), true, 'Populaire: 3rd vendeur (count=2) MUST pass');
-  assert.equal(canAddVendeur(popPatron, 3), false, 'Populaire: 4th vendeur (count=3) MUST block');
+  assert.equal(canAddArticle(popPatron, popLim.maxArticles - 1), true, `Populaire: ${popLim.maxArticles}th article MUST pass`);
+  assert.equal(canAddArticle(popPatron, popLim.maxArticles), false, `Populaire: ${popLim.maxArticles + 1}st article MUST block`);
+  assert.equal(canAddVendeur(popPatron, popLim.maxVendeurs - 1), true, `Populaire: ${popLim.maxVendeurs}th vendeur MUST pass`);
+  assert.equal(canAddVendeur(popPatron, popLim.maxVendeurs), false, `Populaire: ${popLim.maxVendeurs + 1}th vendeur MUST block`);
+
+  assert.equal(canAddArticle(popAvancePatron, popAvanceLim.maxArticles - 1), true, `Populaire Avancé: ${popAvanceLim.maxArticles}th article MUST pass`);
+  assert.equal(canAddArticle(popAvancePatron, popAvanceLim.maxArticles), false, `Populaire Avancé: ${popAvanceLim.maxArticles + 1}st article MUST block`);
+  assert.equal(canAddVendeur(popAvancePatron, popAvanceLim.maxVendeurs - 1), true, `Populaire Avancé: ${popAvanceLim.maxVendeurs}th vendeur MUST pass`);
+  assert.equal(canAddVendeur(popAvancePatron, popAvanceLim.maxVendeurs), false, `Populaire Avancé: ${popAvanceLim.maxVendeurs + 1}th vendeur MUST block`);
 
   const proPatron: Patron = {
     ...popPatron,
@@ -158,10 +251,10 @@ async function runTests() {
     current_plan: 'pro',
     isProActive: true,
   };
-  assert.equal(canAddArticle(proPatron, 299), true, 'Pro: 300th article (count=299) MUST pass');
-  assert.equal(canAddArticle(proPatron, 300), false, 'Pro: 301st article (count=300) MUST block');
-  assert.equal(canAddVendeur(proPatron, 9), true, 'Pro: 10th vendeur (count=9) MUST pass');
-  assert.equal(canAddVendeur(proPatron, 10), false, 'Pro: 11th vendeur (count=10) MUST block');
+  assert.equal(canAddArticle(proPatron, proLim.maxArticles - 1), true, `Pro: ${proLim.maxArticles}th article MUST pass`);
+  assert.equal(canAddArticle(proPatron, proLim.maxArticles), false, `Pro: ${proLim.maxArticles + 1}st article MUST block`);
+  assert.equal(canAddVendeur(proPatron, proLim.maxVendeurs - 1), true, `Pro: ${proLim.maxVendeurs}th vendeur MUST pass`);
+  assert.equal(canAddVendeur(proPatron, proLim.maxVendeurs), false, `Pro: ${proLim.maxVendeurs + 1}th vendeur MUST block`);
 
   // Trial days calculated strictly from patrons.date_inscription (21 days), NOT secondary boutique created_at
   const subTrialPatron: Patron = {
@@ -295,15 +388,39 @@ async function runTests() {
     forfait: 'PROLONGE',
   };
   assert.equal(isBoutiquePro(prolongPatron), false, 'PROLONGE forfait must NEVER be classified as Pro');
-  assert.equal(getLimites('PROLONGE').plan, 'populaire', 'getLimites(PROLONGE) must resolve to populaire (100/3/3/1)');
+  const prolongLim = getLimites('PROLONGE');
+  assert.equal(prolongLim.plan, 'populaire', 'getLimites(PROLONGE) must resolve to populaire (150/5/5/1)');
+  assert.deepEqual(
+    {
+      maxArticles: prolongLim.maxArticles,
+      maxVendeurs: prolongLim.maxVendeurs,
+      maxAppareils: prolongLim.maxAppareils,
+      maxBoutiques: prolongLim.maxBoutiques,
+    },
+    { maxArticles: 150, maxVendeurs: 5, maxAppareils: 5, maxBoutiques: 1 }
+  );
   assert.equal(serverSrc.includes("forfait: 'PROLONGE'") || fs.readFileSync('src/components/SuperAdminScreen.tsx', 'utf8').includes("plan: 'PROLONGE'") || fs.readFileSync('src/pages/EfaAdmin.tsx', 'utf8').includes("forfait: 'PROLONGE'"), false, 'Prolongation must preserve real plan instead of writing PROLONGE');
 
   const superAdminSrc = fs.readFileSync('src/components/SuperAdminScreen.tsx', 'utf8');
   assert.ok(
-    superAdminSrc.includes("handleActivateBoutique(b, 365, 16500, 'POPULAIRE 1 AN (16.500 F)', 'populaire')") &&
-      superAdminSrc.includes("handleActivateBoutique(b, 180, 50000, 'PRO 6 MOIS (50.000 F)', 'pro_6mois')") &&
-      superAdminSrc.includes("handleActivateBoutique(b, 365, 90000, 'PRO 1 AN (90.000 F)', 'pro_annuel')"),
-    'SuperAdmin must send exact plan/duration for Populaire (365/populaire), Pro 6 mois (180/pro_6mois), and Pro 1 An (365/pro_annuel)'
+    superAdminSrc.includes("'populaire_mensuel'") &&
+      superAdminSrc.includes("'populaire_annuel'") &&
+      superAdminSrc.includes("'populaire_avance_mensuel'") &&
+      superAdminSrc.includes("'populaire_avance_annuel'") &&
+      superAdminSrc.includes("'pro_mensuel'") &&
+      superAdminSrc.includes("'pro_annuel'"),
+    'SuperAdmin must expose exact new plan keys (populaire, populaire_avance, pro mensuel/annuel)'
+  );
+  assert.equal(
+    /Pro 3M|Pro 6M|25k|50k|90k|50\.000 F|90\.000 F|25\.000 F/i.test(superAdminSrc) ||
+      /tarifs\.pro_3mois|tarifs\.pro_6mois|tarifs\.pro_1an/.test(superAdminSrc) ||
+      /handleActivateBoutique\([\s\S]{0,200}'pro_(3mois|6mois)'/.test(superAdminSrc),
+    false,
+    'SuperAdmin must NOT expose legacy Pro 3M/6M activation buttons, old prices, or old tariff keys'
+  );
+  assert.ok(
+    superAdminSrc.includes('PRO PREMIUM (Ancien)'),
+    'SuperAdmin must still recognize grandfathered legacy Pro clients for display'
   );
 
   assert.ok(
@@ -584,9 +701,18 @@ async function runTests() {
     patron_id: b3Main.id,
     isSubOfPro: true,
   };
-  await db.patrons.bulkPut([b3Main, b3Sub2, b3Sub3]);
+  const b3Sub4: Patron = {
+    ...proPatron,
+    id: 'btq_sub_bug3_4',
+    type: 'SUB',
+    parentId: b3Main.id,
+    ownerId: b3Main.id,
+    patron_id: b3Main.id,
+    isSubOfPro: true,
+  };
+  await db.patrons.bulkPut([b3Main, b3Sub2, b3Sub3, b3Sub4]);
 
-  // Produits répartis sur 3 boutiques : 120 Main + 100 B2 + 80 B3 = 300 actifs (+ 5 supprimés qui ne comptent pas)
+  // Produits répartis sur 4 boutiques : 300 Main + 250 B2 + 250 B3 + 200 B4 = 1 000 actifs (+ 5 supprimés exclus)
   const makeProd = (id: string, btqId: string, status: 'active' | 'deleted' = 'active') => ({
     id,
     patron_id: b3Main.id,
@@ -602,36 +728,43 @@ async function runTests() {
     created_at: new Date().toISOString(),
   });
   await db.produits.bulkPut([
-    ...Array.from({ length: 120 }, (_, i) => makeProd(`b3_m_${i}`, b3Main.id)),
-    ...Array.from({ length: 100 }, (_, i) => makeProd(`b3_2_${i}`, b3Sub2.id)),
-    ...Array.from({ length: 80 }, (_, i) => makeProd(`b3_3_${i}`, b3Sub3.id)),
+    ...Array.from({ length: 300 }, (_, i) => makeProd(`b3_m_${i}`, b3Main.id)),
+    ...Array.from({ length: 250 }, (_, i) => makeProd(`b3_2_${i}`, b3Sub2.id)),
+    ...Array.from({ length: 250 }, (_, i) => makeProd(`b3_3_${i}`, b3Sub3.id)),
+    ...Array.from({ length: 200 }, (_, i) => makeProd(`b3_4_${i}`, b3Sub4.id)),
     ...Array.from({ length: 5 }, (_, i) => makeProd(`b3_del_${i}`, b3Main.id, 'deleted')),
   ]);
 
-  assert.equal(await getTotalProductsCountByPatron(b3Main), 300, 'Main must see cumulative total = 300');
-  assert.equal(await getTotalProductsCountByPatron(b3Sub2), 300, 'Sub2 must see cumulative total = 300');
-  assert.equal(await getTotalProductsCountByPatron(b3Sub3), 300, 'Sub3 must see cumulative total = 300');
+  assert.equal(await getTotalProductsCountByPatron(b3Main), PRO_MAX_ARTICLES, `Main must see cumulative total = ${PRO_MAX_ARTICLES}`);
+  assert.equal(await getTotalProductsCountByPatron(b3Sub2), PRO_MAX_ARTICLES, `Sub2 must see cumulative total = ${PRO_MAX_ARTICLES}`);
+  assert.equal(await getTotalProductsCountByPatron(b3Sub3), PRO_MAX_ARTICLES, `Sub3 must see cumulative total = ${PRO_MAX_ARTICLES}`);
+  assert.equal(await getTotalProductsCountByPatron(b3Sub4), PRO_MAX_ARTICLES, `Sub4 must see cumulative total = ${PRO_MAX_ARTICLES}`);
 
   const checkProdMain = await checkCanAddProduct(b3Main);
   const checkProdSub2 = await checkCanAddProduct(b3Sub2);
   const checkProdSub3 = await checkCanAddProduct(b3Sub3);
-  const expectedProdLimitMsg =
-    'Limite de produits atteinte pour votre abonnement (300/300). Supprimez un produit ou passez à un plan supérieur.';
+  const checkProdSub4 = await checkCanAddProduct(b3Sub4);
+  const expectedProdLimitMsg = getArticleLimitMessage('pro');
+  assert.ok(
+    expectedProdLimitMsg.includes('1 000') && !expectedProdLimitMsg.includes('300'),
+    'Source de vérité message article Pro affiche 1 000 (et jamais 300)'
+  );
   assert.equal(checkProdMain.allowed, false);
   assert.equal(checkProdSub2.allowed, false);
   assert.equal(checkProdSub3.allowed, false);
+  assert.equal(checkProdSub4.allowed, false);
   assert.equal(checkProdSub2.message, expectedProdLimitMsg);
 
-  // Ancien bug : surplus 900 produits (300 par boutique) -> ne supprime rien, bloque jusqu'à repasser < 300
+  // Ancien bug : surplus (1 200 produits) -> ne supprime rien, bloque jusqu'à repasser < 1 000
   await db.produits.bulkPut([
-    ...Array.from({ length: 600 }, (_, i) => makeProd(`b3_old_surplus_${i}`, i < 300 ? b3Sub2.id : b3Sub3.id)),
+    ...Array.from({ length: 200 }, (_, i) => makeProd(`b3_old_surplus_${i}`, i < 100 ? b3Sub2.id : b3Sub3.id)),
   ]);
   const checkGrandfathered = await checkCanAddProduct(b3Main);
-  assert.equal(checkGrandfathered.allowed, false, '900 grandfathered products must block additions');
-  assert.equal(checkGrandfathered.currentCount, 900, 'No existing product should be deleted');
+  assert.equal(checkGrandfathered.allowed, false, '1200 grandfathered products must block additions');
+  assert.equal(checkGrandfathered.currentCount, 1200, 'No existing product should be deleted');
   assert.equal(checkGrandfathered.message, expectedProdLimitMsg);
 
-  // Employés partagés : 4 Main + 3 B2 + 3 B3 = 10 -> 11ème bloqué sur toutes les boutiques
+  // Employés partagés : 4 Main + 4 B2 + 4 B3 + 3 B4 = 15 -> 16ème bloqué sur toutes les boutiques
   const makeEmp = (id: string, btqId: string, status: 'active' | 'deleted' = 'active') => ({
     id,
     patron_id: b3Main.id,
@@ -648,18 +781,26 @@ async function runTests() {
   });
   await db.employes.bulkPut([
     ...Array.from({ length: 4 }, (_, i) => makeEmp(`emp_m_${i}`, b3Main.id)),
-    ...Array.from({ length: 3 }, (_, i) => makeEmp(`emp_2_${i}`, b3Sub2.id)),
-    ...Array.from({ length: 3 }, (_, i) => makeEmp(`emp_3_${i}`, b3Sub3.id)),
+    ...Array.from({ length: 4 }, (_, i) => makeEmp(`emp_2_${i}`, b3Sub2.id)),
+    ...Array.from({ length: 4 }, (_, i) => makeEmp(`emp_3_${i}`, b3Sub3.id)),
+    ...Array.from({ length: 3 }, (_, i) => makeEmp(`emp_4_${i}`, b3Sub4.id)),
     makeEmp('emp_del_1', b3Main.id, 'deleted'),
   ]);
-  assert.equal(await getTotalEmployesCountByPatron(b3Main), 10);
-  assert.equal(await getTotalEmployesCountByPatron(b3Sub3), 10);
+  assert.equal(await getTotalEmployesCountByPatron(b3Main), PRO_MAX_EMPLOYEES);
+  assert.equal(await getTotalEmployesCountByPatron(b3Sub4), PRO_MAX_EMPLOYEES);
 
   const checkEmpMain = await checkCanAddEmploye(b3Main);
   const checkEmpSub2 = await checkCanAddEmploye(b3Sub2);
+  const checkEmpSub4 = await checkCanAddEmploye(b3Sub4);
+  const expectedEmpLimitMsg = getEmployeLimitMessage('pro');
+  assert.ok(
+    expectedEmpLimitMsg.includes('15') && !expectedEmpLimitMsg.includes('10/10'),
+    'Source de vérité message employé Pro affiche 15 (et jamais 10/10)'
+  );
   assert.equal(checkEmpMain.allowed, false);
   assert.equal(checkEmpSub2.allowed, false);
-  assert.equal(checkEmpSub2.message, "Limite d'employés atteinte (10/10)");
+  assert.equal(checkEmpSub4.allowed, false);
+  assert.equal(checkEmpSub2.message, expectedEmpLimitMsg);
 
   // Vérifier présence garde vocale App.tsx + migration SQL Supabase
   assert.ok(appSrc.includes('checkCanAddProduct(patron)'), 'App.tsx voice produit must check shared patron quota');

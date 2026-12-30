@@ -5,18 +5,36 @@ import { createClient } from '@supabase/supabase-js';
 const DEFAULT_TARIFS = {
   populaire_mensuel: 1500,
   populaire_annuel: 16500,
-  pro_3mois: 25000,
-  pro_6mois: 50000,
-  pro_1an: 90000,
+  populaire_avance_mensuel: 3000,
+  populaire_avance_annuel: 33000,
+  pro_mensuel: 6100,
+  pro_annuel: 73000,
 };
 
 const KEYS = [
   'populaire_mensuel',
   'populaire_annuel',
-  'pro_3mois',
-  'pro_6mois',
-  'pro_1an',
+  'populaire_avance_mensuel',
+  'populaire_avance_annuel',
+  'pro_mensuel',
+  'pro_annuel',
 ] as const;
+
+function sanitizeRow(raw: any) {
+  const pos = (v: unknown, fb: number) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n > 0 ? n : fb;
+  };
+  return {
+    populaire_mensuel: pos(raw?.populaire_mensuel, DEFAULT_TARIFS.populaire_mensuel),
+    populaire_annuel: pos(raw?.populaire_annuel, DEFAULT_TARIFS.populaire_annuel),
+    populaire_avance_mensuel: pos(raw?.populaire_avance_mensuel, DEFAULT_TARIFS.populaire_avance_mensuel),
+    populaire_avance_annuel: pos(raw?.populaire_avance_annuel, DEFAULT_TARIFS.populaire_avance_annuel),
+    pro_mensuel: pos(raw?.pro_mensuel, DEFAULT_TARIFS.pro_mensuel),
+    pro_annuel: pos(raw?.pro_annuel, DEFAULT_TARIFS.pro_annuel),
+    updated_at: typeof raw?.updated_at === 'string' ? raw.updated_at : null,
+  };
+}
 
 function getSupabaseAdminClient() {
   const supabaseUrl = (process.env.VITE_SUPABASE_URL || 'https://ebqhujxkliutkkhgsekd.supabase.co').trim();
@@ -89,15 +107,17 @@ export default async function handler(req: any, res: any) {
   }
 
   if (req.method === 'GET') {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('subscription_tarifs')
-      .select('populaire_mensuel, populaire_annuel, pro_3mois, pro_6mois, pro_1an, updated_at')
+      .select(
+        'populaire_mensuel, populaire_annuel, populaire_avance_mensuel, populaire_avance_annuel, pro_mensuel, pro_annuel, updated_at'
+      )
       .eq('id', 'default')
       .maybeSingle();
 
     return res.status(200).json({
       success: true,
-      tarifs: data || DEFAULT_TARIFS,
+      tarifs: !error && data ? sanitizeRow(data) : DEFAULT_TARIFS,
     });
   }
 
@@ -123,7 +143,9 @@ export default async function handler(req: any, res: any) {
     const { data, error } = await supabase
       .from('subscription_tarifs')
       .upsert(updates, { onConflict: 'id' })
-      .select('populaire_mensuel, populaire_annuel, pro_3mois, pro_6mois, pro_1an, updated_at')
+      .select(
+        'populaire_mensuel, populaire_annuel, populaire_avance_mensuel, populaire_avance_annuel, pro_mensuel, pro_annuel, updated_at'
+      )
       .single();
 
     if (error) {
@@ -136,7 +158,7 @@ export default async function handler(req: any, res: any) {
     return res.status(200).json({
       success: true,
       message: 'Tarifs mis à jour.',
-      tarifs: data,
+      tarifs: sanitizeRow(data),
     });
   }
 

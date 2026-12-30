@@ -3,38 +3,42 @@ import { supabase } from './supabase';
 export interface SubscriptionTarifs {
   populaire_mensuel: number;
   populaire_annuel: number;
-  pro_3mois: number;
-  pro_6mois: number;
-  pro_1an: number;
+  populaire_avance_mensuel: number;
+  populaire_avance_annuel: number;
+  pro_mensuel: number;
+  pro_annuel: number;
   updated_at?: string | null;
 }
 
 export const DEFAULT_SUBSCRIPTION_TARIFS: SubscriptionTarifs = {
   populaire_mensuel: 1500,
   populaire_annuel: 16500,
-  pro_3mois: 25000,
-  pro_6mois: 50000,
-  pro_1an: 90000,
+  populaire_avance_mensuel: 3000,
+  populaire_avance_annuel: 33000,
+  pro_mensuel: 6100,
+  pro_annuel: 73000,
 };
 
-const TARIFS_CACHE_KEY = 'efa_subscription_tarifs_cache_v1';
+const TARIFS_CACHE_KEY = 'efa_subscription_tarifs_cache_v2';
 
 export const TARIF_FIELD_KEYS = [
   'populaire_mensuel',
   'populaire_annuel',
-  'pro_3mois',
-  'pro_6mois',
-  'pro_1an',
+  'populaire_avance_mensuel',
+  'populaire_avance_annuel',
+  'pro_mensuel',
+  'pro_annuel',
 ] as const;
 
 export type TarifFieldKey = (typeof TARIF_FIELD_KEYS)[number];
 
 export const TARIF_FIELD_LABELS: Record<TarifFieldKey, string> = {
   populaire_mensuel: 'Populaire mensuel',
-  populaire_annuel: 'Populaire annuel',
-  pro_3mois: 'Pro 3 mois',
-  pro_6mois: 'Pro 6 mois',
-  pro_1an: 'Pro 1 an',
+  populaire_annuel: 'Populaire annuel (11 mois payés)',
+  populaire_avance_mensuel: 'Populaire Avancé mensuel',
+  populaire_avance_annuel: 'Populaire Avancé annuel (11 mois payés)',
+  pro_mensuel: 'Boutique Pro Premium mensuel',
+  pro_annuel: 'Boutique Pro Premium annuel',
 };
 
 function parsePositiveInt(raw: unknown): number | null {
@@ -62,9 +66,10 @@ export function sanitizeTarifsRow(
   return {
     populaire_mensuel: safe('populaire_mensuel'),
     populaire_annuel: safe('populaire_annuel'),
-    pro_3mois: safe('pro_3mois'),
-    pro_6mois: safe('pro_6mois'),
-    pro_1an: safe('pro_1an'),
+    populaire_avance_mensuel: safe('populaire_avance_mensuel'),
+    populaire_avance_annuel: safe('populaire_avance_annuel'),
+    pro_mensuel: safe('pro_mensuel'),
+    pro_annuel: safe('pro_annuel'),
     updated_at: typeof raw?.updated_at === 'string' ? raw.updated_at : fallback.updated_at ?? null,
   };
 }
@@ -109,6 +114,16 @@ export function formatTarifFcfa(amount: number | null | undefined, fallback = 0)
       ? Math.round(amount)
       : fallback;
   return `${safe.toLocaleString('fr-FR')} F`;
+}
+
+/**
+ * Calcule le prix journalier psychologique (ex: 1 500 -> 50 F, 3 000 -> 100 F, 6 100 -> 200 F)
+ */
+export function getDailyPriceDisplay(monthlyAmount: number): number {
+  if (!Number.isFinite(monthlyAmount) || monthlyAmount <= 0) return 0;
+  // Si exactement 6100 (tarif Pro officiel), affiche 200 F / jour comme prévu par la grille.
+  if (Math.round(monthlyAmount) === 6100) return 200;
+  return Math.max(1, Math.round(monthlyAmount / 30));
 }
 
 export function getCachedTarifs(): SubscriptionTarifs {
@@ -163,7 +178,9 @@ export async function fetchPublicTarifs(): Promise<SubscriptionTarifs> {
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       const { data, error } = await supabase
         .from('subscription_tarifs')
-        .select('populaire_mensuel, populaire_annuel, pro_3mois, pro_6mois, pro_1an, updated_at')
+        .select(
+          'populaire_mensuel, populaire_annuel, populaire_avance_mensuel, populaire_avance_annuel, pro_mensuel, pro_annuel, updated_at'
+        )
         .eq('id', 'default')
         .maybeSingle();
 

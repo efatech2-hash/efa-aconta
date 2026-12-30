@@ -33,7 +33,7 @@ export const GUIDE_STEPS: GuideStep[] = [
     id: 'etape-4',
     number: 4,
     title: 'Étape 4 : Autres fonctionnalités',
-    text: "Boutique Multiple, Pro 90 000 : créez plusieurs boutiques sur la même boutique principale et contrôlez-les avec votre appareil. Historique et inventaire : tout ce que vous avez vendu et fait. Ajouter un Vendeur : mettez son nom, son numéro et son code PIN. Son interface est différente, il ne voit que Vendre et l'Historique de ses propres ventes. Il ne voit pas votre caisse, vos gains, ni votre stock.",
+    text: "Boutique Multiple, Populaire Avancé (2 boutiques) ou Pro Premium (4 boutiques) : créez plusieurs boutiques sur la même boutique principale et contrôlez-les avec votre appareil. Historique et inventaire : tout ce que vous avez vendu et fait. Ajouter un Vendeur : mettez son nom, son numéro et son code PIN. Son interface est différente, il ne voit que Vendre et l'Historique de ses propres ventes. Il ne voit pas votre caisse, vos gains, ni votre stock.",
   },
   {
     id: 'etape-5',
@@ -45,7 +45,7 @@ export const GUIDE_STEPS: GuideStep[] = [
     id: 'etape-6',
     number: 6,
     title: 'Étape 6 : Parrainage',
-    text: "Envoyez votre lien à un ami commerçant pour qu'il sécurise aussi son commerce. S'il s'inscrit avec votre lien et prend un abonnement d'un an, 16 500 ou 90 000, vous gagnez 2 mois gratuits. Exemple : 365 jours plus 60 jours égale 425 jours. Parrainage illimité, parrainez 6 personnes et gagnez jusqu'à 1 an gratuit.",
+    text: "Envoyez votre lien à un ami commerçant pour qu'il sécurise aussi son commerce. S'il s'inscrit avec votre lien et prend un abonnement d'un an, 16 500, 33 000 ou 73 000, vous gagnez 2 mois gratuits. Exemple : 365 jours plus 60 jours égale 425 jours. Parrainage illimité, parrainez 6 personnes et gagnez jusqu'à 1 an gratuit.",
   },
 ];
 

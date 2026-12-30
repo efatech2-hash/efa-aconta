@@ -764,13 +764,11 @@ ALTER TABLE IF EXISTS public.transactions ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "allow_all_transactions" ON public.transactions;
 CREATE POLICY "allow_all_transactions" ON public.transactions FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
--- Fonction de purge automatique des actions après 24h
+-- Historique des actions conservé durablement (plus de purge automatique après 24h)
 CREATE OR REPLACE FUNCTION public.clean_old_historique()
 RETURNS void AS $$
 BEGIN
-    DELETE FROM public.historique_action WHERE created_at < NOW() - INTERVAL '24 hours';
-    DELETE FROM public.historique_actions WHERE created_at < NOW() - INTERVAL '24 hours';
-    DELETE FROM public.activity_logs WHERE created_at < NOW() - INTERVAL '24 hours';
+    RETURN;
 END;
 $$ LANGUAGE plpgsql;
 

@@ -195,17 +195,26 @@ export function computeBoutiqueGroups(allBoutiques: AdminBoutique[]): Map<string
     const principale = groupBoutiques[0];
     const pPlan = (principale.plan || '').toLowerCase();
     const pAmt = Number(principale.last_payment_amount) || 0;
+    const isPrincipaleAvance =
+      pPlan.includes('populaire_avance') ||
+      pPlan.includes('avance') ||
+      pPlan.includes('avancé') ||
+      pPlan.includes('33000') ||
+      (pAmt === 33000 && !pPlan.includes('pro'));
     const isPrincipalePro =
+      !isPrincipaleAvance &&
       !pPlan.includes('populaire') &&
       !pPlan.includes('prolonge') &&
       !pPlan.includes('16500') &&
-      (pPlan === 'pro' || pPlan.startsWith('pro_') || (pPlan.includes('pro') && !pPlan.includes('prolonge')) || pAmt >= 50000);
+      (pPlan === 'pro' || pPlan.startsWith('pro_') || (pPlan.includes('pro') && !pPlan.includes('prolonge')) || pAmt >= 50000 || pAmt === 6100);
 
     groupBoutiques.forEach((btq, index) => {
       const boutiqueIndex = index + 1;
       const isPrincipale = boutiqueIndex === 1;
-      const isSubOfPro = !isPrincipale && isPrincipalePro;
-      const subBadgeText = `Boutique ${boutiqueIndex} - Incluse PRO Principale`;
+      const isSubOfPro = !isPrincipale && (isPrincipalePro || isPrincipaleAvance);
+      const subBadgeText = isPrincipaleAvance
+        ? `Boutique ${boutiqueIndex} - Incluse Populaire Avancé`
+        : `Boutique ${boutiqueIndex} - Incluse PRO Principale`;
 
       result.set(btq.id, {
         isPrincipale,
@@ -265,9 +274,10 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
   const [tarifsDraft, setTarifsDraft] = useState<Record<TarifFieldKey, string>>({
     populaire_mensuel: String(DEFAULT_SUBSCRIPTION_TARIFS.populaire_mensuel),
     populaire_annuel: String(DEFAULT_SUBSCRIPTION_TARIFS.populaire_annuel),
-    pro_3mois: String(DEFAULT_SUBSCRIPTION_TARIFS.pro_3mois),
-    pro_6mois: String(DEFAULT_SUBSCRIPTION_TARIFS.pro_6mois),
-    pro_1an: String(DEFAULT_SUBSCRIPTION_TARIFS.pro_1an),
+    populaire_avance_mensuel: String(DEFAULT_SUBSCRIPTION_TARIFS.populaire_avance_mensuel),
+    populaire_avance_annuel: String(DEFAULT_SUBSCRIPTION_TARIFS.populaire_avance_annuel),
+    pro_mensuel: String(DEFAULT_SUBSCRIPTION_TARIFS.pro_mensuel),
+    pro_annuel: String(DEFAULT_SUBSCRIPTION_TARIFS.pro_annuel),
   });
   const [isLoadingTarifs, setIsLoadingTarifs] = useState<boolean>(false);
   const [isSavingTarifs, setIsSavingTarifs] = useState<boolean>(false);
@@ -332,7 +342,7 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         nom_boutique: ref.filleul_nom,
         plan: ref.filleul_plan || 'pro_annuel',
         duration_days: 365,
-        last_payment_amount: 90000,
+        last_payment_amount: tarifs.pro_annuel,
         referred_by: ref.parrain_code || ref.parrain_id,
       });
 
@@ -416,9 +426,10 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
     setTarifsDraft({
       populaire_mensuel: String(next.populaire_mensuel),
       populaire_annuel: String(next.populaire_annuel),
-      pro_3mois: String(next.pro_3mois),
-      pro_6mois: String(next.pro_6mois),
-      pro_1an: String(next.pro_1an),
+      populaire_avance_mensuel: String(next.populaire_avance_mensuel),
+      populaire_avance_annuel: String(next.populaire_avance_annuel),
+      pro_mensuel: String(next.pro_mensuel),
+      pro_annuel: String(next.pro_annuel),
     });
   };
 
@@ -461,9 +472,10 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
       const payload = {
         populaire_mensuel: validation.tarifs.populaire_mensuel,
         populaire_annuel: validation.tarifs.populaire_annuel,
-        pro_3mois: validation.tarifs.pro_3mois,
-        pro_6mois: validation.tarifs.pro_6mois,
-        pro_1an: validation.tarifs.pro_1an,
+        populaire_avance_mensuel: validation.tarifs.populaire_avance_mensuel,
+        populaire_avance_annuel: validation.tarifs.populaire_avance_annuel,
+        pro_mensuel: validation.tarifs.pro_mensuel,
+        pro_annuel: validation.tarifs.pro_annuel,
       };
       const resp = await adminFetch('/api/admin/tarifs', {
         method: 'PUT',
@@ -1043,8 +1055,10 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
           const amt = Number(f.last_payment_amount) || 0;
           if (
             !plan.includes('6mois') &&
+            !plan.includes('3mois') &&
+            !plan.includes('mensuel') &&
             !plan.includes('prolonge') &&
-            (f.has_paid_annuel || amt === 90000 || amt === 16500 || plan.includes('annuel'))
+            (f.has_paid_annuel || amt === 73000 || amt === 90000 || amt === 33000 || amt === 16500 || plan.includes('annuel'))
           ) {
             annualFilleulIds.add(f.id);
           }
@@ -1064,8 +1078,10 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
           const isAnnualPayment =
             Boolean(item.has_paid_annuel) ||
             (!itemPlan.includes('6mois') &&
+              !itemPlan.includes('3mois') &&
+              !itemPlan.includes('mensuel') &&
               !itemPlan.includes('prolonge') &&
-              (itemAmt === 90000 || itemAmt === 16500 || itemPlan.includes('annuel')));
+              (itemAmt === 73000 || itemAmt === 90000 || itemAmt === 33000 || itemAmt === 16500 || itemPlan.includes('annuel')));
           const isRewardedInTable = centralReferrals.some(
             (r) => r.filleul_id === item.id && (r.status === 'paid' || r.reward_given === true)
           );
@@ -1197,39 +1213,53 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
     }
     const p = (b.plan || '').toLowerCase();
     const amt = b.last_payment_amount || 0;
-    if (p.includes('populaire') || amt === 16500) {
-      return { label: 'POPULAIRE 1 AN - 16.5K', className: 'bg-yellow-400 text-slate-950 font-black border border-amber-500 shadow-xs' };
+    if (p.includes('populaire_avance') || p.includes('avance') || p.includes('avancé') || amt === 33000) {
+      const label = p.includes('mensuel') ? 'POPULAIRE AVANCÉ 1M' : 'POPULAIRE AVANCÉ';
+      return { label, className: 'bg-indigo-600 text-white font-black border border-indigo-700 shadow-xs' };
     }
     if (p.includes('prolonge')) {
       return { label: 'POPULAIRE PROLONGÉ 30J', className: 'bg-amber-500 text-slate-950 font-black shadow-xs' };
     }
-    if (!p.includes('prolonge') && (p.includes('pro_annuel') || p.includes('pro 1 an') || (p.includes('pro') && amt === 90000))) {
-      return { label: 'PRO 1 AN - 90K', className: 'bg-blue-600 text-white shadow-xs font-black' };
+    if (p.includes('populaire') || amt === 16500) {
+      const label = p.includes('mensuel') || amt === 1500 ? 'POPULAIRE 1M' : 'POPULAIRE 1 AN';
+      return { label, className: 'bg-yellow-400 text-slate-950 font-black border border-amber-500 shadow-xs' };
     }
-    if (!p.includes('prolonge') && (p.includes('pro_6mois') || p.includes('pro 6 mois') || (p.includes('pro') && amt === 50000))) {
-      return { label: 'PRO 6 MOIS - 50K', className: 'bg-purple-600 text-white shadow-xs font-black' };
+    if (p.includes('pro_mensuel') || (p.includes('pro') && amt === 6100)) {
+      return { label: 'PRO PREMIUM 1M', className: 'bg-blue-600 text-white shadow-xs font-black' };
+    }
+    if (!p.includes('prolonge') && (p.includes('pro_annuel') || p.includes('pro 1 an') || (p.includes('pro') && (amt === 73000 || amt === 90000)))) {
+      return { label: 'PRO PREMIUM 1 AN', className: 'bg-blue-600 text-white shadow-xs font-black' };
+    }
+    if (!p.includes('prolonge') && (p.includes('pro_6mois') || p.includes('pro_3mois') || p.includes('pro 6 mois'))) {
+      return { label: 'PRO PREMIUM (Ancien)', className: 'bg-purple-600 text-white shadow-xs font-black' };
     }
     if (p === 'pro') {
-      return { label: 'BOUTIQUE PRO', className: 'bg-blue-600 text-white shadow-xs font-black' };
+      return { label: 'BOUTIQUE PRO PREMIUM', className: 'bg-blue-600 text-white shadow-xs font-black' };
     }
     return { label: 'ESSAI 21J', className: 'bg-slate-100 text-slate-700 font-bold border border-slate-300' };
   };
 
-  // Action : Activer (Pro 1 An 90K, Pro 6 Mois 50K, Populaire 1 An 16.5K)
+  // Action : Activer (Nouvelle grille : Populaire, Populaire Avancé, Boutique Pro Premium)
   const handleActivateBoutique = async (
     boutique: AdminBoutique,
     durationDays: number,
     amount: number,
     planLabel: string,
-    planCode: string = 'pro'
+    planCode: string = 'pro_annuel'
   ) => {
     const expiryDate = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString();
     const normalizedCode = planCode.toLowerCase().trim();
+    const isAvanceCode =
+      normalizedCode.includes('populaire_avance') ||
+      normalizedCode.includes('avance') ||
+      normalizedCode.includes('avancé') ||
+      normalizedCode.includes('33000');
     const isProCode =
+      !isAvanceCode &&
       (normalizedCode === 'pro' || normalizedCode.startsWith('pro_')) &&
       !normalizedCode.includes('prolonge') &&
       !normalizedCode.includes('populaire');
-    const targetStatus = isProCode ? 'pro' : 'populaire';
+    const targetStatus = isProCode ? 'pro' : isAvanceCode ? 'populaire_avance' : 'populaire';
 
     try {
       // 1. Tenter par l'API backend sécurisée
@@ -1246,7 +1276,17 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         });
       } catch {}
 
-      const isAnnuel = durationDays >= 360 || planCode.includes('annuel') || amount === 90000 || amount === 16500;
+      const isAnnuel =
+        !normalizedCode.includes('mensuel') &&
+        !normalizedCode.includes('6mois') &&
+        !normalizedCode.includes('3mois') &&
+        !normalizedCode.includes('prolonge') &&
+        (durationDays >= 360 ||
+          normalizedCode.includes('annuel') ||
+          amount === 73000 ||
+          amount === 90000 ||
+          amount === 33000 ||
+          amount === 16500);
       const paymentId = 'pay_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 6);
       const subId = 'sub_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 6);
       const nowIso = new Date().toISOString();
@@ -1348,11 +1388,10 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
       );
 
       // 5. RÈGLE D'OR AMBASSADEUR : Bonus +60 jours UNIQUEMENT si forfait ANNUEL et PATRON PRINCIPAL (1 seule fois)
-      // (Boutique Pro 1 An - 90.000F ou Populaire 1 An - 16.500F)
       const isMainPatronAccount =
         !boutique.id.startsWith('btq_sub_') &&
         (!boutique.patron_id || boutique.patron_id === boutique.id);
-      if (isMainPatronAccount && (durationDays >= 365 || planCode === 'pro_annuel' || planCode === 'boutique_pro_annuel' || (planCode === 'populaire' && amount === 16500))) {
+      if (isMainPatronAccount && isAnnuel) {
         try {
           const bonusRes = await checkAndGiveReferralBonus({
             ...boutique,
@@ -1427,15 +1466,28 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
       console.log("Prolongation OK", nouvelleDate);
 
       const existingPlanLower = (boutique.plan || '').toLowerCase().trim();
+      const existingAmt = Number(boutique.last_payment_amount) || 0;
+      const isExistingAvance =
+        existingPlanLower.includes('populaire_avance') ||
+        existingPlanLower.includes('avance') ||
+        existingPlanLower.includes('avancé') ||
+        existingPlanLower.includes('33000') ||
+        (existingAmt === 33000 && !existingPlanLower.includes('pro'));
       const isExistingPro =
+        !isExistingAvance &&
         !existingPlanLower.includes('populaire') &&
         !existingPlanLower.includes('prolonge') &&
         !existingPlanLower.includes('16500') &&
         (existingPlanLower === 'pro' ||
           existingPlanLower.startsWith('pro_') ||
-          (Number(boutique.last_payment_amount) || 0) >= 50000);
-      const preservedPlan = isExistingPro ? (boutique.plan || 'pro') : 'populaire';
-      const preservedStatus = isExistingPro ? 'pro' : 'populaire';
+          existingAmt >= 50000 ||
+          existingAmt === 6100);
+      const preservedPlan = isExistingAvance
+        ? 'populaire_avance'
+        : isExistingPro
+        ? boutique.plan || 'pro'
+        : 'populaire';
+      const preservedStatus = isExistingAvance ? 'populaire_avance' : isExistingPro ? 'pro' : 'populaire';
 
       // 1. Update Supabase table boutiques (exact columns only — ne jamais transformer Populaire/Essai en PRO)
       try {
@@ -2285,49 +2337,114 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
                         </div>
                       ) : (
                         <div className="space-y-2 pt-1">
-                          {/* a) Prolonger 30j (1500F) - Orange */}
                           <button
                             type="button"
                             onClick={() => handleProlonger(b, 30)}
                             className="w-full py-2.5 px-3 rounded-2xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md transition border border-amber-600/30 cursor-pointer"
-                            title="Prolonger de 30 jours (1.500F)"
+                            title="Prolonger de 30 jours (garde le forfait actuel)"
                           >
                             <Calendar className="w-4 h-4 stroke-[2.5]" />
-                            <span>Prolonger 30j (1.500F)</span>
+                            <span>Prolonger +30j</span>
                           </button>
 
-                          <div className="grid grid-cols-3 gap-1.5">
-                            {/* b) Activer 6 mois (50.000F) - Violet */}
+                          <div className="grid grid-cols-2 gap-1.5">
                             <button
                               type="button"
-                              onClick={() => handleActivateBoutique(b, 180, 50000, 'PRO 6 MOIS (50.000 F)', 'pro_6mois')}
-                              className="py-2.5 px-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 active:scale-95 text-white font-black text-[11px] flex items-center justify-center gap-1 shadow-xs transition cursor-pointer text-center leading-tight"
-                              title="Activer 6 mois (50.000F)"
+                              onClick={() =>
+                                handleActivateBoutique(
+                                  b,
+                                  30,
+                                  tarifs.populaire_mensuel,
+                                  'POPULAIRE 1 MOIS',
+                                  'populaire_mensuel'
+                                )
+                              }
+                              className="py-2 px-1.5 rounded-xl bg-yellow-100 hover:bg-yellow-200 active:scale-95 text-slate-950 font-black text-[11px] flex items-center justify-center gap-1 shadow-xs transition cursor-pointer border border-amber-400 text-center leading-tight"
                             >
-                              <Sparkles className="w-3 h-3 shrink-0" />
-                              <span>6 Mois (50K)</span>
+                              <span>Pop 1M ({formatTarifFcfa(tarifs.populaire_mensuel)})</span>
                             </button>
 
-                            {/* c) Activer Pro 1 An (90.000F) - Bleu (NOUVEAU) */}
                             <button
                               type="button"
-                              onClick={() => handleActivateBoutique(b, 365, 90000, 'PRO 1 AN (90.000 F)', 'pro_annuel')}
-                              className="py-2.5 px-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-black text-[11px] flex items-center justify-center gap-1 shadow-xs transition cursor-pointer text-center leading-tight"
-                              title="Activer Boutique Pro 1 AN (90.000F)"
+                              onClick={() =>
+                                handleActivateBoutique(
+                                  b,
+                                  365,
+                                  tarifs.populaire_annuel,
+                                  'POPULAIRE 1 AN',
+                                  'populaire_annuel'
+                                )
+                              }
+                              className="py-2 px-1.5 rounded-xl bg-yellow-400 hover:bg-yellow-500 active:scale-95 text-slate-950 font-black text-[11px] flex items-center justify-center gap-1 shadow-xs transition cursor-pointer border border-amber-500 text-center leading-tight"
+                            >
+                              <Sparkles className="w-3 h-3 shrink-0" />
+                              <span>Pop 1A ({formatTarifFcfa(tarifs.populaire_annuel)})</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleActivateBoutique(
+                                  b,
+                                  30,
+                                  tarifs.populaire_avance_mensuel,
+                                  'POPULAIRE AVANCÉ 1 MOIS',
+                                  'populaire_avance_mensuel'
+                                )
+                              }
+                              className="py-2 px-1.5 rounded-xl bg-indigo-100 hover:bg-indigo-200 active:scale-95 text-indigo-950 font-black text-[11px] flex items-center justify-center gap-1 shadow-xs transition cursor-pointer border border-indigo-300 text-center leading-tight"
+                            >
+                              <span>Avancé 1M ({formatTarifFcfa(tarifs.populaire_avance_mensuel)})</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleActivateBoutique(
+                                  b,
+                                  365,
+                                  tarifs.populaire_avance_annuel,
+                                  'POPULAIRE AVANCÉ 1 AN',
+                                  'populaire_avance_annuel'
+                                )
+                              }
+                              className="py-2 px-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-black text-[11px] flex items-center justify-center gap-1 shadow-xs transition cursor-pointer text-center leading-tight"
+                            >
+                              <Store className="w-3 h-3 shrink-0" />
+                              <span>Avancé 1A ({formatTarifFcfa(tarifs.populaire_avance_annuel)})</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleActivateBoutique(
+                                  b,
+                                  30,
+                                  tarifs.pro_mensuel,
+                                  'BOUTIQUE PRO PREMIUM 1 MOIS',
+                                  'pro_mensuel'
+                                )
+                              }
+                              className="py-2 px-1.5 rounded-xl bg-blue-100 hover:bg-blue-200 active:scale-95 text-blue-950 font-black text-[11px] flex items-center justify-center gap-1 shadow-xs transition cursor-pointer border border-blue-300 text-center leading-tight"
+                            >
+                              <span>Pro 1M ({formatTarifFcfa(tarifs.pro_mensuel)})</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleActivateBoutique(
+                                  b,
+                                  365,
+                                  tarifs.pro_annuel,
+                                  'BOUTIQUE PRO PREMIUM 1 AN',
+                                  'pro_annuel'
+                                )
+                              }
+                              className="py-2 px-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-black text-[11px] flex items-center justify-center gap-1 shadow-xs transition cursor-pointer text-center leading-tight"
                             >
                               <Crown className="w-3 h-3 shrink-0" />
-                              <span>Pro 1 An (90K)</span>
-                            </button>
-
-                            {/* d) Activer Populaire 1 An (16.500F) - Jaune/GOLD */}
-                            <button
-                              type="button"
-                              onClick={() => handleActivateBoutique(b, 365, 16500, 'POPULAIRE 1 AN (16.500 F)', 'populaire')}
-                              className="py-2.5 px-1.5 rounded-xl bg-yellow-400 hover:bg-yellow-500 active:scale-95 text-slate-950 font-black text-[11px] flex items-center justify-center gap-1 shadow-xs transition cursor-pointer border border-amber-500 text-center leading-tight"
-                              title="Activer Populaire 1 An (16.500F)"
-                            >
-                              <Sparkles className="w-3 h-3 shrink-0" />
-                              <span>Pop 1 An (16.5K)</span>
+                              <span>Pro 1A ({formatTarifFcfa(tarifs.pro_annuel)})</span>
                             </button>
                           </div>
                         </div>
@@ -2591,54 +2708,113 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
                                 </span>
                               ) : (
                                 <>
-                                  {/* a) Prolonger 30j (1500F) - Orange */}
                                   <button
                                     type="button"
                                     onClick={() => handleProlonger(b, 30)}
                                     className="px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-slate-950 font-black text-xs transition cursor-pointer shadow-xs flex items-center gap-1 border border-amber-600/30"
-                                    title="Prolonger de 30 jours (1.500F)"
+                                    title="Prolonger de 30 jours (garde le forfait actuel)"
                                   >
                                     <Calendar className="w-3.5 h-3.5 stroke-[2.5]" />
-                                    <span>Prolonger 30j (1500F)</span>
+                                    <span>+30j</span>
                                   </button>
 
-                                  {/* b) Activer 6 mois (50.000F) - Violet */}
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      handleActivateBoutique(b, 180, 50000, 'PRO 6 MOIS (50.000 F)', 'pro_6mois')
+                                      handleActivateBoutique(
+                                        b,
+                                        30,
+                                        tarifs.populaire_mensuel,
+                                        'POPULAIRE 1 MOIS',
+                                        'populaire_mensuel'
+                                      )
                                     }
-                                    className="px-2.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 active:scale-95 text-white font-black text-xs transition cursor-pointer shadow-xs flex items-center gap-1"
-                                    title="Activer Boutique Pro 6 mois (50.000 F)"
+                                    className="px-2 py-1.5 rounded-xl bg-yellow-100 hover:bg-yellow-200 active:scale-95 text-slate-950 font-black text-[11px] transition cursor-pointer shadow-xs border border-amber-400"
                                   >
-                                    <Sparkles className="w-3 h-3" />
-                                    <span>Activer 6 mois (50.000F)</span>
+                                    Pop 1M ({formatTarifFcfa(tarifs.populaire_mensuel)})
                                   </button>
 
-                                  {/* c) Activer Pro 1 An (90.000F) - Bleu (NOUVEAU) */}
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      handleActivateBoutique(b, 365, 90000, 'PRO 1 AN (90.000 F)', 'pro_annuel')
+                                      handleActivateBoutique(
+                                        b,
+                                        365,
+                                        tarifs.populaire_annuel,
+                                        'POPULAIRE 1 AN',
+                                        'populaire_annuel'
+                                      )
                                     }
-                                    className="px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-black text-xs transition cursor-pointer shadow-xs flex items-center gap-1"
-                                    title="Activer Boutique Pro 1 AN (90.000 F)"
-                                  >
-                                    <Crown className="w-3 h-3" />
-                                    <span>Pro 1 An (90.000F)</span>
-                                  </button>
-
-                                  {/* d) Activer Populaire 1 An (16.500F) - Jaune/GOLD */}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleActivateBoutique(b, 365, 16500, 'POPULAIRE 1 AN (16.500 F)', 'populaire')
-                                    }
-                                    className="px-2.5 py-1.5 rounded-xl bg-yellow-400 hover:bg-yellow-500 active:scale-95 text-slate-950 font-black text-xs transition cursor-pointer shadow-xs flex items-center gap-1 border border-amber-500"
-                                    title="Activer Offre Populaire 1 an (16.500 F)"
+                                    className="px-2 py-1.5 rounded-xl bg-yellow-400 hover:bg-yellow-500 active:scale-95 text-slate-950 font-black text-[11px] transition cursor-pointer shadow-xs flex items-center gap-1 border border-amber-500"
                                   >
                                     <Sparkles className="w-3 h-3 text-slate-950" />
-                                    <span>Populaire 1 An (16.500F)</span>
+                                    <span>Pop 1A ({formatTarifFcfa(tarifs.populaire_annuel)})</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleActivateBoutique(
+                                        b,
+                                        30,
+                                        tarifs.populaire_avance_mensuel,
+                                        'POPULAIRE AVANCÉ 1 MOIS',
+                                        'populaire_avance_mensuel'
+                                      )
+                                    }
+                                    className="px-2 py-1.5 rounded-xl bg-indigo-100 hover:bg-indigo-200 active:scale-95 text-indigo-950 font-black text-[11px] transition cursor-pointer shadow-xs border border-indigo-300"
+                                  >
+                                    Avancé 1M ({formatTarifFcfa(tarifs.populaire_avance_mensuel)})
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleActivateBoutique(
+                                        b,
+                                        365,
+                                        tarifs.populaire_avance_annuel,
+                                        'POPULAIRE AVANCÉ 1 AN',
+                                        'populaire_avance_annuel'
+                                      )
+                                    }
+                                    className="px-2 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-black text-[11px] transition cursor-pointer shadow-xs flex items-center gap-1"
+                                  >
+                                    <Store className="w-3 h-3" />
+                                    <span>Avancé 1A ({formatTarifFcfa(tarifs.populaire_avance_annuel)})</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleActivateBoutique(
+                                        b,
+                                        30,
+                                        tarifs.pro_mensuel,
+                                        'BOUTIQUE PRO PREMIUM 1 MOIS',
+                                        'pro_mensuel'
+                                      )
+                                    }
+                                    className="px-2 py-1.5 rounded-xl bg-blue-100 hover:bg-blue-200 active:scale-95 text-blue-950 font-black text-[11px] transition cursor-pointer shadow-xs border border-blue-300"
+                                  >
+                                    Pro 1M ({formatTarifFcfa(tarifs.pro_mensuel)})
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleActivateBoutique(
+                                        b,
+                                        365,
+                                        tarifs.pro_annuel,
+                                        'BOUTIQUE PRO PREMIUM 1 AN',
+                                        'pro_annuel'
+                                      )
+                                    }
+                                    className="px-2 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-black text-[11px] transition cursor-pointer shadow-xs flex items-center gap-1"
+                                  >
+                                    <Crown className="w-3 h-3" />
+                                    <span>Pro 1A ({formatTarifFcfa(tarifs.pro_annuel)})</span>
                                   </button>
                                 </>
                               )}

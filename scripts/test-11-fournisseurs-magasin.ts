@@ -163,13 +163,15 @@ test('Mettre en magasin: déplacer magasin <-> boutique ne change pas le nombre 
   assert.equal(filterProductsForVendre(movedToMagasin).length, 1);
 });
 
-test('Quotas inchangés (7 / 150 / 600) et Micro Pro inchangé', () => {
+test('Quotas à jour (7 / 150 / 400 / 1000) et Micro Pro inchangé', () => {
   assert.equal(getLimites('essai').maxArticles, 7);
   assert.equal(getLimites('populaire').maxArticles, 150);
-  assert.equal(getLimites('pro').maxArticles, 600);
+  assert.equal(getLimites('populaire_avance').maxArticles, 400);
+  assert.equal(getLimites('pro').maxArticles, 1000);
   assert.equal(PLAN_CONFIGS.trial.hasVocal, false);
   assert.equal(PLAN_CONFIGS.free.hasVocal, false);
   assert.equal(PLAN_CONFIGS.populaire.hasVocal, false);
+  assert.equal(PLAN_CONFIGS.populaire_avance.hasVocal, false);
   assert.equal(PLAN_CONFIGS.pro.hasVocal, true);
 });
 

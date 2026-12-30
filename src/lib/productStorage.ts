@@ -5,8 +5,9 @@
  * Bucket unique : 'efa-photos'
  * Quotas :
  * - gratuit: 7 produits
- * - payant: 150 produits
- * - pro: 600 produits
+ * - payant (populaire): 150 produits
+ * - populaire_avance: 400 produits (total toutes boutiques)
+ * - pro: 1000 produits (total toutes boutiques)
  */
 
 import { supabase } from './supabase';
@@ -27,7 +28,7 @@ export const PROFILE_PHOTOS_BUCKET = 'efa-photos';
 export const PLAN_LIMITS: Record<ProductPlan, number> = {
   gratuit: 7,
   payant: 150,
-  pro: 600,
+  pro: 1000,
 };
 
 export interface QuotaCheckResult {
@@ -42,9 +43,16 @@ import { getLimites, resolvePatronStoreIds } from './checkLimits';
 
 export async function checkProductQuota(
   userId: string,
-  plan: ProductPlan = 'gratuit'
+  plan: ProductPlan | 'populaire' | 'populaire_avance' | 'essai' = 'gratuit'
 ): Promise<QuotaCheckResult> {
-  const normPlan = plan === 'pro' ? 'pro' : plan === 'payant' ? 'populaire' : 'essai';
+  const normPlan =
+    plan === 'pro'
+      ? 'pro'
+      : plan === 'populaire_avance'
+      ? 'populaire_avance'
+      : plan === 'payant' || plan === 'populaire'
+      ? 'populaire'
+      : 'essai';
   const limites = getLimites(normPlan);
   const { ownerId, storeIds } = await resolvePatronStoreIds({ id: userId } as any);
 
@@ -214,6 +222,7 @@ export async function uploadProductImage(
     .from(PRODUCT_STORAGE_BUCKET)
     .upload(filePath, finalFile, {
       contentType: 'image/webp',
+      cacheControl: '31536000',
       upsert: true,
     });
 
@@ -223,6 +232,7 @@ export async function uploadProductImage(
       .from(PRODUCT_STORAGE_BUCKET)
       .upload(filePath, finalFile, {
         contentType: 'image/webp',
+        cacheControl: '31536000',
         upsert: true,
       });
   }
@@ -342,6 +352,7 @@ export async function uploadProfilePhoto(
       .from(PROFILE_PHOTOS_BUCKET)
       .upload(filePath, finalFile, {
         contentType,
+        cacheControl: '31536000',
         upsert: true,
       });
 
@@ -351,6 +362,7 @@ export async function uploadProfilePhoto(
         .from(PROFILE_PHOTOS_BUCKET)
         .upload(filePath, finalFile, {
           contentType,
+          cacheControl: '31536000',
           upsert: true,
         });
     }

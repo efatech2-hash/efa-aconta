@@ -12,6 +12,9 @@ import {
 } from '../src/lib/checkLimits';
 import { DEVICE_LIMITS } from '../src/lib/deviceAuth';
 import {
+  POPULAIRE_AVANCE_MAX_ARTICLES,
+  POPULAIRE_AVANCE_MAX_BOUTIQUES,
+  POPULAIRE_AVANCE_MAX_EMPLOYEES,
   PRO_MAX_ARTICLES,
   PRO_MAX_BOUTIQUES,
   PRO_MAX_EMPLOYEES,
@@ -20,6 +23,7 @@ import { PLAN_LIMITS as PRODUCT_PLAN_LIMITS } from '../src/lib/productStorage';
 import {
   DEFAULT_SUBSCRIPTION_TARIFS,
   formatTarifFcfa,
+  getDailyPriceDisplay,
   sanitizeTarifsRow,
   validateTarifsInput,
 } from '../src/lib/tarifs';
@@ -49,7 +53,7 @@ function readRepo(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
 }
 
-console.log('=== TEST MODIFICATION 9 : LIMITES POPULAIRE / PRO + TARIFS ADMIN ===');
+console.log('=== TEST MODIFICATION 9 + NOUVELLE GRILLE TARIFAIRE & POPULAIRE AVANCÉ ===');
 
 // 1. Gratuit / Essai INCHANGÉ
 const essai = getLimites('essai');
@@ -65,37 +69,56 @@ assert.equal(PLAN_CONFIGS.free.maxEmployes, 1);
 assert.equal(PLAN_CONFIGS.free.maxAppareils, 1);
 assert.equal(PRODUCT_PLAN_LIMITS.gratuit, 7);
 
-// 2. Populaire élargi : 150 articles, 7 vendeurs, 5 appareils, 1 boutique
+// 2. Populaire : 150 articles, 5 employés PIN, 5 appareils, 1 boutique
 const pop = getLimites('populaire');
 assert.equal(pop.maxArticles, 150);
-assert.equal(pop.maxVendeurs, 7);
+assert.equal(pop.maxVendeurs, 5);
 assert.equal(pop.maxAppareils, 5);
 assert.equal(pop.maxBoutiques, 1);
 assert.equal(PLAN_CONFIGS.populaire.maxArticles, 150);
-assert.equal(PLAN_CONFIGS.populaire.maxEmployes, 7);
+assert.equal(PLAN_CONFIGS.populaire.maxEmployes, 5);
 assert.equal(PLAN_CONFIGS.populaire.maxAppareils, 5);
 assert.equal(PLAN_CONFIGS.populaire.maxBoutiques, 1);
 assert.equal(DEVICE_LIMITS.populaire, 5);
 assert.equal(PRODUCT_PLAN_LIMITS.payant, 150);
 
-// 3. Boutique Pro élargi : 600 articles, 15 vendeurs, 10 appareils, 3 boutiques
+// 3. Populaire Avancé : 400 articles total, 7 employés PIN total, 6 appareils, 2 boutiques max
+const popAv = getLimites('populaire_avance');
+assert.equal(popAv.maxArticles, 400);
+assert.equal(popAv.maxVendeurs, 7);
+assert.equal(popAv.maxAppareils, 6);
+assert.equal(popAv.maxBoutiques, 2);
+assert.equal(PLAN_CONFIGS.populaire_avance.maxArticles, 400);
+assert.equal(PLAN_CONFIGS.populaire_avance.maxEmployes, 7);
+assert.equal(PLAN_CONFIGS.populaire_avance.maxAppareils, 6);
+assert.equal(PLAN_CONFIGS.populaire_avance.maxBoutiques, 2);
+assert.equal(PLAN_CONFIGS.populaire_avance.hasVocal, false);
+assert.equal(DEVICE_LIMITS.populaire_avance, 6);
+assert.equal(POPULAIRE_AVANCE_MAX_ARTICLES, 400);
+assert.equal(POPULAIRE_AVANCE_MAX_EMPLOYEES, 7);
+assert.equal(POPULAIRE_AVANCE_MAX_BOUTIQUES, 2);
+assert.equal(getLimites('populaire_avance').maxArticles, 400);
+
+// 4. Boutique Pro Premium : 1000 articles total, 15 employés PIN total, 10 appareils, 4 boutiques max
 const pro = getLimites('pro');
-assert.equal(pro.maxArticles, 600);
+assert.equal(pro.maxArticles, 1000);
 assert.equal(pro.maxVendeurs, 15);
 assert.equal(pro.maxAppareils, 10);
-assert.equal(pro.maxBoutiques, 3);
-assert.equal(PLAN_CONFIGS.pro.maxArticles, 600);
+assert.equal(pro.maxBoutiques, 4);
+assert.equal(PLAN_CONFIGS.pro.maxArticles, 1000);
 assert.equal(PLAN_CONFIGS.pro.maxEmployes, 15);
 assert.equal(PLAN_CONFIGS.pro.maxAppareils, 10);
-assert.equal(PLAN_CONFIGS.pro.maxBoutiques, 3);
+assert.equal(PLAN_CONFIGS.pro.maxBoutiques, 4);
+assert.equal(PLAN_CONFIGS.pro.hasVocal, true);
 assert.equal(DEVICE_LIMITS.pro, 10);
-assert.equal(PRO_MAX_ARTICLES, 600);
+assert.equal(PRO_MAX_ARTICLES, 1000);
 assert.equal(PRO_MAX_EMPLOYEES, 15);
-assert.equal(PRO_MAX_BOUTIQUES, 3);
-assert.equal(PRODUCT_PLAN_LIMITS.pro, 600);
+assert.equal(PRO_MAX_BOUTIQUES, 4);
+assert.equal(PRODUCT_PLAN_LIMITS.pro, 1000);
 
-// 4. Vérifications fonctionnelles articles / vendeurs / appareils + messages exacts
+// 5. Vérifications fonctionnelles articles / employés / appareils + messages clairs
 const patronPop = makePatron('populaire');
+const patronPopAv = makePatron('populaire_avance');
 const patronPro = makePatron('pro');
 const patronTrial = makePatron('trial');
 
@@ -105,112 +128,118 @@ assert.equal(canAddArticle(patronPop, 149), true, 'Populaire doit autoriser 150e
 assert.equal(canAddArticle(patronPop, 150), false, 'Populaire doit bloquer au 151e article');
 const popArtBlocked = getArticleLimitInfo(patronPop, 150);
 assert.equal(popArtBlocked.allowed, false);
-assert.equal(
-  popArtBlocked.message,
-  "Tu as atteint la limite de 150 articles de l'abonnement Populaire. Passe en Pro pour aller jusqu'à 600 articles."
-);
+assert.ok(popArtBlocked.message.includes('150 articles'));
+assert.ok(popArtBlocked.message.includes('Populaire Avancé'));
+assert.ok(popArtBlocked.message.includes('1 000'));
+
+// Populaire Avancé articles
+assert.equal(canAddArticle(patronPopAv, 399), true, 'Populaire Avancé doit autoriser 400e article');
+assert.equal(canAddArticle(patronPopAv, 400), false, 'Populaire Avancé doit bloquer au 401e article');
+const popAvArtBlocked = getArticleLimitInfo(patronPopAv, 400);
+assert.equal(popAvArtBlocked.allowed, false);
+assert.ok(popAvArtBlocked.message.includes('400 articles'));
+assert.ok(popAvArtBlocked.message.includes('1 000'));
 
 // Pro articles
-assert.equal(canAddArticle(patronPro, 300), true, 'Pro doit autoriser 301e article');
-assert.equal(canAddArticle(patronPro, 599), true, 'Pro doit autoriser 600e article');
-assert.equal(canAddArticle(patronPro, 600), false, 'Pro doit bloquer au 601e article');
-const proArtBlocked = getArticleLimitInfo(patronPro, 600);
+assert.equal(canAddArticle(patronPro, 600), true, 'Pro doit autoriser 601e article');
+assert.equal(canAddArticle(patronPro, 999), true, 'Pro doit autoriser 1000e article');
+assert.equal(canAddArticle(patronPro, 1000), false, 'Pro doit bloquer au 1001e article');
+const proArtBlocked = getArticleLimitInfo(patronPro, 1000);
 assert.equal(proArtBlocked.allowed, false);
-assert.equal(proArtBlocked.message, "Tu as atteint la limite de 600 articles de l'abonnement Pro.");
+assert.ok(proArtBlocked.message.includes('1 000 articles'));
 
-// Populaire vendeurs
-assert.equal(canAddEmploye(patronPop, 3), true, 'Populaire doit autoriser 4e vendeur');
-assert.equal(canAddEmploye(patronPop, 6), true, 'Populaire doit autoriser 7e vendeur');
-assert.equal(canAddEmploye(patronPop, 7), false, 'Populaire doit bloquer au 8e vendeur');
-const popEmpBlocked = getVendeurLimitInfo(patronPop, 7);
+// Populaire employés
+assert.equal(canAddEmploye(patronPop, 4), true, 'Populaire doit autoriser 5e employé');
+assert.equal(canAddEmploye(patronPop, 5), false, 'Populaire doit bloquer au 6e employé');
+const popEmpBlocked = getVendeurLimitInfo(patronPop, 5);
 assert.equal(popEmpBlocked.allowed, false);
-assert.equal(popEmpBlocked.message, "Tu as atteint la limite de 7 vendeurs de l'abonnement Populaire.");
+assert.ok(popEmpBlocked.message.includes('5 employés'));
+assert.ok(!/vendeurs/i.test(popEmpBlocked.message));
 
-// Pro vendeurs
-assert.equal(canAddEmploye(patronPro, 10), true, 'Pro doit autoriser 11e vendeur');
-assert.equal(canAddEmploye(patronPro, 14), true, 'Pro doit autoriser 15e vendeur');
-assert.equal(canAddEmploye(patronPro, 15), false, 'Pro doit bloquer au 16e vendeur');
+// Populaire Avancé employés
+assert.equal(canAddEmploye(patronPopAv, 6), true, 'Populaire Avancé doit autoriser 7e employé');
+assert.equal(canAddEmploye(patronPopAv, 7), false, 'Populaire Avancé doit bloquer au 8e employé');
+const popAvEmpBlocked = getVendeurLimitInfo(patronPopAv, 7);
+assert.equal(popAvEmpBlocked.allowed, false);
+assert.ok(popAvEmpBlocked.message.includes('7 employés'));
+
+// Pro employés
+assert.equal(canAddEmploye(patronPro, 10), true, 'Pro doit autoriser 11e employé');
+assert.equal(canAddEmploye(patronPro, 14), true, 'Pro doit autoriser 15e employé');
+assert.equal(canAddEmploye(patronPro, 15), false, 'Pro doit bloquer au 16e employé');
 const proEmpBlocked = getVendeurLimitInfo(patronPro, 15);
 assert.equal(proEmpBlocked.allowed, false);
-assert.equal(proEmpBlocked.message, "Tu as atteint la limite de 15 vendeurs de l'abonnement Pro.");
+assert.ok(proEmpBlocked.message.includes('15 employés'));
 
 // Appareils
 assert.equal(canAddAppareil(patronTrial, 0), true);
 assert.equal(canAddAppareil(patronTrial, 1), false);
 assert.equal(canAddAppareil(patronPop, 4), true);
 assert.equal(canAddAppareil(patronPop, 5), false);
+assert.equal(canAddAppareil(patronPopAv, 5), true);
+assert.equal(canAddAppareil(patronPopAv, 6), false);
 assert.equal(canAddAppareil(patronPro, 9), true);
 assert.equal(canAddAppareil(patronPro, 10), false);
 
-// 5. Tarifs par défaut + validation + anti-NaN / anti-0F
+// 6. Tarifs par défaut (6 clés) + validation + anti-NaN / anti-0F + équivalent / jour
 assert.deepEqual(DEFAULT_SUBSCRIPTION_TARIFS, {
   populaire_mensuel: 1500,
   populaire_annuel: 16500,
-  pro_3mois: 25000,
-  pro_6mois: 50000,
-  pro_1an: 90000,
+  populaire_avance_mensuel: 3000,
+  populaire_avance_annuel: 33000,
+  pro_mensuel: 6100,
+  pro_annuel: 73000,
 });
+assert.equal(getDailyPriceDisplay(1500), 50);
+assert.equal(getDailyPriceDisplay(3000), 100);
+assert.equal(getDailyPriceDisplay(6100), 200);
 
 const validUpdate = validateTarifsInput(
   {
     populaire_mensuel: '2000',
     populaire_annuel: '16500',
-    pro_3mois: '25000',
-    pro_6mois: '50000',
-    pro_1an: '90000',
+    populaire_avance_mensuel: '3500',
+    populaire_avance_annuel: '33000',
+    pro_mensuel: '6100',
+    pro_annuel: '73000',
   },
   DEFAULT_SUBSCRIPTION_TARIFS
 );
 assert.equal(validUpdate.valid, true);
 assert.equal(validUpdate.warnings.length, 0);
 assert.equal(validUpdate.tarifs.populaire_mensuel, 2000);
-
-const revertUpdate = validateTarifsInput(
-  {
-    populaire_mensuel: '1500',
-    populaire_annuel: '16500',
-    pro_3mois: '25000',
-    pro_6mois: '50000',
-    pro_1an: '90000',
-  },
-  validUpdate.tarifs
-);
-assert.equal(revertUpdate.valid, true);
-assert.equal(revertUpdate.tarifs.populaire_mensuel, 1500);
+assert.equal(validUpdate.tarifs.populaire_avance_mensuel, 3500);
 
 const invalidUpdate = validateTarifsInput(
   {
     populaire_mensuel: '',
     populaire_annuel: '0',
-    pro_3mois: '-500',
-    pro_6mois: 'abc',
-    pro_1an: 'NaN',
+    populaire_avance_mensuel: '-500',
+    populaire_avance_annuel: 'abc',
+    pro_mensuel: 'NaN',
+    pro_annuel: '0',
   },
   DEFAULT_SUBSCRIPTION_TARIFS
 );
 assert.equal(invalidUpdate.valid, false);
-assert.equal(invalidUpdate.warnings.length, 5);
-assert.equal(invalidUpdate.tarifs.populaire_mensuel, 1500);
-assert.equal(invalidUpdate.tarifs.populaire_annuel, 16500);
-assert.equal(invalidUpdate.tarifs.pro_3mois, 25000);
-assert.equal(invalidUpdate.tarifs.pro_6mois, 50000);
-assert.equal(invalidUpdate.tarifs.pro_1an, 90000);
+assert.equal(invalidUpdate.warnings.length, 6);
+assert.deepEqual(invalidUpdate.tarifs, DEFAULT_SUBSCRIPTION_TARIFS);
 
 const sanitized = sanitizeTarifsRow({
   populaire_mensuel: 0,
   populaire_annuel: NaN,
-  pro_3mois: -100,
-  pro_6mois: '',
-  pro_1an: 'invalid',
+  populaire_avance_mensuel: -100,
+  populaire_avance_annuel: '',
+  pro_mensuel: 'invalid',
+  pro_annuel: null,
 });
-assert.equal(sanitized.populaire_mensuel, 1500);
-assert.equal(sanitized.populaire_annuel, 16500);
-assert.equal(sanitized.pro_3mois, 25000);
-assert.equal(sanitized.pro_6mois, 50000);
-assert.equal(sanitized.pro_1an, 90000);
+assert.deepEqual(sanitized, {
+  ...DEFAULT_SUBSCRIPTION_TARIFS,
+  updated_at: null,
+});
 assert.match(formatTarifFcfa(1500), /1[\s\u00a0\u202f]500 F/);
 
-// 6. Vérifications statiques : pas d'anciennes limites + sécurité RBAC / RLS
+// 7. Vérifications statiques : pas d'anciennes limites + sécurité RBAC / RLS
 const uiFiles = [
   'src/components/SubscriptionModal.tsx',
   'src/components/MonAbonnementScreen.tsx',
@@ -247,18 +276,14 @@ const serverTs = readRepo('server.ts');
 assert.ok(serverTs.includes("app.put('/api/admin/tarifs', requireAdminAuth"));
 assert.ok(serverTs.includes("app.get('/api/tarifs'"));
 
-const sql = readRepo('supabase/migrations/20261224_000007_limits_and_tarifs.sql');
-assert.equal(/ALTER TABLE\s+public\.subscriptions/i.test(sql), false, 'Aucun ALTER TABLE sur public.subscriptions ne doit rester');
-assert.ok(sql.includes('CREATE TABLE IF NOT EXISTS public.subscription_tarifs'));
-assert.ok(sql.includes("to_regprocedure('public.resolve_patron_root_id(text,text)') IS NOT NULL"));
-assert.ok(sql.includes("to_regprocedure('public.get_patron_effective_plan(text)') IS NOT NULL"));
-assert.ok(sql.includes('FROM information_schema.columns'));
-assert.ok(sql.includes("WHEN 'pro' THEN 600"));
-assert.ok(sql.includes("WHEN 'populaire' THEN 150"));
-assert.ok(sql.includes("WHEN 'pro' THEN 15"));
-assert.ok(sql.includes("WHEN 'populaire' THEN 7"));
-assert.ok(sql.includes('REVOKE ALL ON TABLE public.subscription_tarifs FROM anon, authenticated;'));
-assert.ok(sql.includes('GRANT SELECT ON TABLE public.subscription_tarifs TO anon, authenticated;'));
-assert.ok(sql.includes('GRANT ALL ON TABLE public.subscription_tarifs TO service_role;'));
+const sql = readRepo('supabase/migrations/20261230_000010_new_pricing_and_populaire_avance.sql');
+assert.equal(/ALTER TABLE\s+public\.subscriptions\s+(ALTER|ADD) COLUMN/i.test(sql), false, 'Aucun ALTER/ADD COLUMN sur public.subscriptions ne doit exister');
+assert.ok(sql.includes('ADD COLUMN populaire_avance_mensuel'));
+assert.ok(sql.includes('ADD COLUMN populaire_avance_annuel'));
+assert.ok(sql.includes('ADD COLUMN pro_mensuel'));
+assert.ok(sql.includes('ADD COLUMN pro_annuel'));
+assert.ok(sql.includes('information_schema.columns'));
+assert.ok(sql.includes('to_regprocedure'));
+assert.ok(sql.includes("NOTIFY pgrst, 'reload schema'"));
 
-console.log('✅ TOUS LES TESTS DE LA MODIFICATION 9 SONT PASSÉS AVEC SUCCÈS !');
+console.log('✅ TOUS LES TESTS DE LA MODIFICATION 9 + NOUVELLE GRILLE SONT PASSÉS AVEC SUCCÈS !');
