@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Sparkles,
   Lock,
+  Loader2,
 } from 'lucide-react';
 import { compressProductImage, normalizePlanForCompression, type ProductPlan } from '../../lib/productCompressor';
 import { checkProductQuota, uploadProductImage, PRODUCT_STORAGE_BUCKET } from '../../lib/productStorage';
@@ -48,6 +49,7 @@ export const ProductForm: React.FC<ProductFormProps> = ({
   const [toastMessage, setToastMessage] = useState<{ message: string; type: 'error' | 'success' | 'warning' } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const saveLockRef = useRef(false);
 
   const userPlan: ProductPlan = normalizePlanForCompression(patron.subscription_status);
 
@@ -121,13 +123,14 @@ export const ProductForm: React.FC<ProductFormProps> = ({
       return;
     }
 
+    if (saveLockRef.current || isLoading) return;
+    saveLockRef.current = true;
     setIsLoading(true);
 
     try {
       // 1. VÉRIFICATION STRICTE DU QUOTA AVANT UPLOAD
       const quotaCheck = await checkProductQuota(patron.id, userPlan);
       if (!quotaCheck.allowed) {
-        setIsLoading(false);
         showToast(quotaCheck.message || 'Limite de produits atteinte.', 'error');
         if (onOpenSubscriptionModal) {
           onOpenSubscriptionModal(userPlan === 'gratuit' ? 'populaire' : 'pro', quotaCheck.message);
@@ -185,6 +188,7 @@ export const ProductForm: React.FC<ProductFormProps> = ({
       console.error('Erreur ajout produit:', err);
       showToast("Une erreur est survenue lors de l'enregistrement.", 'error');
     } finally {
+      saveLockRef.current = false;
       setIsLoading(false);
     }
   };
@@ -395,14 +399,17 @@ export const ProductForm: React.FC<ProductFormProps> = ({
           <button
             type="submit"
             disabled={isLoading || quotaInfo.percentage >= 100}
-            className={`flex-1 py-3.5 rounded-2xl font-black text-sm text-white shadow-md flex items-center justify-center gap-2 transition active:scale-95 ${
+            className={`flex-1 py-3.5 rounded-2xl font-black text-sm text-white shadow-md flex items-center justify-center gap-2 transition active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed ${
               quotaInfo.percentage >= 100
                 ? 'bg-red-500 cursor-not-allowed opacity-75'
                 : 'bg-[#6C5CE7] hover:bg-purple-700 cursor-pointer shadow-purple-500/25'
             }`}
           >
             {isLoading ? (
-              <RefreshCw className="w-5 h-5 animate-spin" />
+              <>
+                <Loader2 className="w-5 h-5 animate-spin" />
+                <span>Enregistrement...</span>
+              </>
             ) : quotaInfo.percentage >= 100 ? (
               <>
                 <Lock className="w-4 h-4" />

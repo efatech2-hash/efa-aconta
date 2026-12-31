@@ -271,6 +271,12 @@ export async function checkAndGiveReferralBonus(filleul: {
       target_filleul_id: mainFilleulId,
     });
 
+    console.log('[Ambassadeur] RPC reward_referral_bonus retour complet:', {
+      target_filleul_id: mainFilleulId,
+      data,
+      error,
+    });
+
     if (error) {
       console.error('[Ambassadeur] Erreur RPC reward_referral_bonus:', error);
       return { success: false, reason: error.message || 'Erreur RPC reward_referral_bonus' };
@@ -343,8 +349,14 @@ export async function unlockPendingReferralBonuses(parrainId: string): Promise<U
       p_parrain_id: mainParrainId,
     });
 
+    console.log('[Ambassadeur] RPC unlock_pending_referral_bonuses retour complet:', {
+      p_parrain_id: mainParrainId,
+      data,
+      error,
+    });
+
     if (error) {
-      console.warn('[Ambassadeur] Erreur RPC unlock_pending_referral_bonuses:', error);
+      console.error('[Ambassadeur] Erreur RPC unlock_pending_referral_bonuses:', error);
       return {
         success: false,
         unlockedCount: 0,
@@ -412,34 +424,113 @@ export async function getReferralsListCentral(): Promise<CentralReferralRow[]> {
       .select('*')
       .order('created_at', { ascending: false });
 
-    const rows: CentralReferralRow[] = (!error && Array.isArray(data)) ? [...data] : [];
-    const seenIds = new Set(rows.map((r) => r.id));
+    if (error) {
+      console.warn('[Ambassadeur] Note lecture referrals:', error.message);
+    }
+
+    const byFilleul = new Map<string, CentralReferralRow>();
+    if (!error && Array.isArray(data)) {
+      for (const r of data as CentralReferralRow[]) {
+        const key = r.filleul_id || r.id;
+        if (!key) continue;
+        byFilleul.set(key, { ...r });
+      }
+    }
 
     try {
-      const { data: parrData } = await supabase
+      const { data: parrData, error: parrErr } = await supabase
         .from('parrainage')
         .select('*')
         .order('date_inscription', { ascending: false });
 
+      if (parrErr) {
+        console.warn('[Ambassadeur] Note lecture parrainage:', parrErr.message);
+      }
+
       if (Array.isArray(parrData)) {
         for (const p of parrData) {
-          if (!seenIds.has(p.id)) {
-            rows.push({
+          const fid = p.filleul_id || p.boutique_id || p.id;
+          if (!fid) continue;
+          const pStatus: CentralReferralRow['status'] =
+            p.status === 'valide' || p.status === 'paid'
+              ? 'paid'
+              : p.status === 'en_attente_parrain'
+              ? 'awaiting_parrain_annual'
+              : 'pending';
+          const existing = byFilleul.get(fid);
+          if (!existing) {
+            byFilleul.set(fid, {
               id: p.id,
               parrain_id: p.parrain_id,
-              filleul_id: p.filleul_id || p.id,
+              filleul_id: fid,
               parrain_code: p.lien_code,
               filleul_nom: p.filleul_nom || 'Filleul',
-              status: p.status === 'valide' ? 'paid' : p.status === 'en_attente_parrain' ? 'awaiting_parrain_annual' : 'pending',
-              reward_given: p.status === 'valide',
+              filleul_plan: 'essai',
+              status: pStatus,
+              reward_given: pStatus === 'paid',
               created_at: p.date_inscription || new Date().toISOString(),
               reward_date: p.date_abo_1an,
             });
-            seenIds.add(p.id);
+          } else if (pStatus === 'paid' && existing.status !== 'paid') {
+            existing.status = 'paid';
+            existing.reward_given = true;
+            existing.reward_date = existing.reward_date || p.date_abo_1an;
+          } else if (pStatus === 'awaiting_parrain_annual' && existing.status === 'pending') {
+            existing.status = 'awaiting_parrain_annual';
           }
         }
       }
     } catch {}
+
+    const rows = Array.from(byFilleul.values());
+    const filleulIds = rows.map((r) => r.filleul_id).filter(Boolean);
+
+    if (filleulIds.length > 0) {
+      try {
+        const [{ data: liveBtqs }, { data: livePats }] = await Promise.all([
+          supabase
+            .from('boutiques')
+            .select('id, nom_boutique, plan, last_payment_amount, has_paid_annuel, referral_bonus_given')
+            .in('id', filleulIds),
+          supabase
+            .from('patrons')
+            .select('id, nom_boutique, subscription_status, has_paid_annuel, referral_bonus_given')
+            .in('id', filleulIds),
+        ]);
+
+        const btqMap = new Map<string, any>();
+        (liveBtqs || []).forEach((b: any) => btqMap.set(b.id, b));
+        const patMap = new Map<string, any>();
+        (livePats || []).forEach((p: any) => patMap.set(p.id, p));
+
+        for (const row of rows) {
+          const btq = btqMap.get(row.filleul_id);
+          const pat = patMap.get(row.filleul_id);
+          if (!btq && !pat) continue;
+          const livePlan = btq?.plan || pat?.subscription_status || row.filleul_plan || 'essai';
+          const merged = {
+            id: row.filleul_id,
+            nom_boutique: btq?.nom_boutique || pat?.nom_boutique || row.filleul_nom,
+            plan: livePlan,
+            forfait: livePlan,
+            last_payment_amount: Number(btq?.last_payment_amount) || 0,
+            has_paid_annuel: Boolean(btq?.has_paid_annuel || pat?.has_paid_annuel || row.status === 'awaiting_parrain_annual' || row.reward_given),
+            referral_bonus_given: Boolean(row.reward_given || row.status === 'paid' || btq?.referral_bonus_given || pat?.referral_bonus_given),
+          };
+          const classified = classifyFilleul(merged);
+          row.filleul_nom = merged.nom_boutique || row.filleul_nom;
+          row.filleul_plan = classified.plan;
+          if (classified.isBonusAwarded) {
+            row.status = 'paid';
+            row.reward_given = true;
+          } else if (classified.isPendingAnnualReward) {
+            row.status = 'awaiting_parrain_annual';
+          }
+        }
+      } catch (enrichErr) {
+        console.warn('[Ambassadeur] Erreur enrichissement live getReferralsListCentral:', enrichErr);
+      }
+    }
 
     return rows;
   } catch (e) {
@@ -469,6 +560,68 @@ export interface FilleulInfo {
  * Récupère la liste des filleuls d'un parrain donné depuis Supabase
  * 100% Supabase (Zéro localStorage)
  */
+/**
+ * Fusionne les métadonnées issues de `parrainage`/`referrals` avec le forfait RÉEL ACTUEL
+ * présent dans `boutiques`/`patrons` afin de ne jamais rester figé sur "Essai".
+ */
+export function buildMergedFilleulInfo(params: {
+  id: string;
+  referralMeta?: {
+    nom?: string;
+    nom_boutique?: string;
+    telephone?: string;
+    created_at?: string;
+    plan?: string;
+    isRewarded?: boolean;
+    isPendingAnnual?: boolean;
+  };
+  liveBoutique?: any;
+  livePatron?: any;
+}): FilleulInfo {
+  const { id, referralMeta, liveBoutique, livePatron } = params;
+  const btq = liveBoutique || null;
+  const pat = livePatron || null;
+
+  const livePlan = (btq?.plan || pat?.plan || pat?.forfait || pat?.subscription_status || '').toString().trim();
+  const fallbackPlan = referralMeta?.plan || 'essai';
+  const effectivePlan = livePlan || fallbackPlan;
+  const effectiveAmount = Math.max(
+    Number(btq?.last_payment_amount) || 0,
+    Number(pat?.last_payment_amount) || 0,
+    Number(pat?.prix) || 0
+  );
+
+  const isBonusAwarded = Boolean(
+    referralMeta?.isRewarded ||
+      btq?.referral_bonus_given === true ||
+      pat?.referral_bonus_given === true
+  );
+  const hasPaidAnnual = Boolean(
+    btq?.has_paid_annuel === true ||
+      pat?.has_paid_annuel === true ||
+      referralMeta?.isPendingAnnual === true ||
+      isAnnualPlan(effectivePlan, effectiveAmount)
+  );
+
+  return classifyFilleul({
+    id,
+    proprietaire: btq?.proprietaire || pat?.nom || referralMeta?.nom || 'Commerçante',
+    nom: pat?.nom || btq?.proprietaire || referralMeta?.nom || 'Commerçante',
+    nom_boutique: btq?.nom_boutique || pat?.nom_boutique || referralMeta?.nom_boutique || 'Boutique',
+    telephone: btq?.telephone || btq?.whatsapp_number || pat?.telephone || referralMeta?.telephone || '',
+    created_at: btq?.created_at || pat?.created_at || referralMeta?.created_at,
+    plan: effectivePlan,
+    forfait: effectivePlan,
+    last_payment_amount: effectiveAmount,
+    referral_bonus_given: isBonusAwarded,
+    has_paid_annuel: hasPaidAnnual,
+  });
+}
+
+/**
+ * Récupère la liste des filleuls d'un parrain donné depuis Supabase
+ * en enrichissant TOUJOURS chaque filleul avec son forfait RÉEL ACTUEL dans `boutiques`/`patrons`.
+ */
 export async function getFilleulsForParrain(
   referralCode?: string | null,
   parrainId?: string | null
@@ -476,10 +629,29 @@ export async function getFilleulsForParrain(
   if (!referralCode && !parrainId) return [];
   const code = (referralCode || '').trim().toUpperCase();
 
-  const results: FilleulInfo[] = [];
-  const visitedIds = new Set<string>();
+  type MetaEntry = {
+    nom?: string;
+    nom_boutique?: string;
+    telephone?: string;
+    created_at?: string;
+    plan?: string;
+    isRewarded?: boolean;
+    isPendingAnnual?: boolean;
+  };
+  const metaMap = new Map<string, MetaEntry>();
+  const btqMap = new Map<string, any>();
+  const patMap = new Map<string, any>();
 
-  // 1. Chercher dans la table "parrainage" (date_inscription, parrain_id, filleul_id, boutique_id)
+  const ensureMeta = (fid: string): MetaEntry => {
+    let entry = metaMap.get(fid);
+    if (!entry) {
+      entry = {};
+      metaMap.set(fid, entry);
+    }
+    return entry;
+  };
+
+  // 1. Collecter les liens depuis la table "parrainage"
   try {
     const cond = [
       parrainId ? `parrain_id.eq.${parrainId}` : null,
@@ -495,33 +667,21 @@ export async function getFilleulsForParrain(
       if (!parrErr && Array.isArray(parrData)) {
         for (const p of parrData) {
           const fid = p.filleul_id || p.boutique_id || p.id;
-          if (!fid || visitedIds.has(fid)) continue;
-          // Ignorer anciennes auto-lignes erronées (id === 'parr_' + parrainId)
+          if (!fid || String(fid).startsWith('btq_sub_')) continue;
           if (parrainId && fid === parrainId) continue;
-          visitedIds.add(fid);
-          const isBonus = p.status === 'valide' || p.status === 'paid';
-          const isPendingAnnual = !isBonus && p.status === 'en_attente_parrain';
-          results.push({
-            id: fid,
-            nom: p.filleul_nom || 'Commerçante',
-            nom_boutique: p.filleul_nom || 'Boutique',
-            telephone: p.filleul_phone || '',
-            created_at: p.date_inscription || p.date_parrainage || p.created_at,
-            plan: isBonus ? 'annuel' : isPendingAnnual ? 'annuel_attente' : 'essai',
-            statutText: isBonus
-              ? 'Payé 1 AN (Bonus +60j donné ✅)'
-              : isPendingAnnual
-              ? 'Payé 1 AN (En attente du parrain ⏳)'
-              : 'Essai',
-            isBonusAwarded: isBonus,
-            isPendingAnnualReward: isPendingAnnual,
-          });
+          const m = ensureMeta(fid);
+          m.nom = m.nom || p.filleul_nom || 'Commerçante';
+          m.nom_boutique = m.nom_boutique || p.filleul_nom || 'Boutique';
+          m.telephone = m.telephone || p.filleul_phone || '';
+          m.created_at = m.created_at || p.date_inscription || p.date_parrainage || p.created_at;
+          if (p.status === 'valide' || p.status === 'paid') m.isRewarded = true;
+          if (p.status === 'en_attente_parrain') m.isPendingAnnual = true;
         }
       }
     }
   } catch (e) {}
 
-  // 2. Chercher dans la table centrale "referrals"
+  // 2. Collecter les liens depuis la table centrale "referrals"
   if (code || parrainId) {
     try {
       const refCond = [
@@ -537,31 +697,22 @@ export async function getFilleulsForParrain(
 
       if (!refErr && Array.isArray(refData)) {
         for (const r of refData) {
-          if (!r.filleul_id || visitedIds.has(r.filleul_id)) continue;
-          visitedIds.add(r.filleul_id);
-          const isBonus = r.status === 'paid' || r.reward_given === true;
-          const isPendingAnnual = !isBonus && r.status === 'awaiting_parrain_annual';
-          results.push({
-            id: r.filleul_id,
-            nom: r.filleul_nom || 'Commerçante',
-            nom_boutique: r.filleul_nom || 'Boutique',
-            telephone: '',
-            created_at: r.created_at,
-            plan: r.filleul_plan || 'essai',
-            statutText: isBonus
-              ? 'Payé 1 AN (Bonus +60j donné ✅)'
-              : isPendingAnnual
-              ? 'Payé 1 AN (En attente du parrain ⏳)'
-              : 'Essai',
-            isBonusAwarded: isBonus,
-            isPendingAnnualReward: isPendingAnnual,
-          });
+          const fid = r.filleul_id;
+          if (!fid || String(fid).startsWith('btq_sub_')) continue;
+          if (parrainId && fid === parrainId) continue;
+          const m = ensureMeta(fid);
+          m.nom = m.nom || r.filleul_nom || 'Commerçante';
+          m.nom_boutique = m.nom_boutique || r.filleul_nom || 'Boutique';
+          m.created_at = m.created_at || r.created_at;
+          m.plan = m.plan || r.filleul_plan;
+          if (r.status === 'paid' || r.reward_given === true) m.isRewarded = true;
+          if (r.status === 'awaiting_parrain_annual') m.isPendingAnnual = true;
         }
       }
     } catch (e) {}
   }
 
-  // 3. Chercher dans la table centrale "boutiques"
+  // 3. Collecter depuis la table centrale "boutiques" (forfait réel actuel)
   if (code) {
     try {
       const { data: btqs, error: btqErr } = await supabase
@@ -571,16 +722,16 @@ export async function getFilleulsForParrain(
 
       if (!btqErr && Array.isArray(btqs)) {
         for (const b of btqs) {
-          if (!visitedIds.has(b.id)) {
-            visitedIds.add(b.id);
-            results.push(classifyFilleul(b));
-          }
+          if (!b?.id || String(b.id).startsWith('btq_sub_')) continue;
+          if (parrainId && b.id === parrainId) continue;
+          btqMap.set(b.id, b);
+          ensureMeta(b.id);
         }
       }
     } catch (e) {}
   }
 
-  // 4. Compléter avec "patrons" (referred_by)
+  // 4. Collecter depuis la table "patrons" (forfait réel actuel)
   if (code) {
     try {
       const { data: patrons, error: patErr } = await supabase
@@ -590,13 +741,67 @@ export async function getFilleulsForParrain(
 
       if (!patErr && Array.isArray(patrons)) {
         for (const p of patrons) {
-          if (!visitedIds.has(p.id)) {
-            visitedIds.add(p.id);
-            results.push(classifyFilleul(p));
-          }
+          if (!p?.id || String(p.id).startsWith('btq_sub_')) continue;
+          if (parrainId && p.id === parrainId) continue;
+          patMap.set(p.id, p);
+          ensureMeta(p.id);
         }
       }
     } catch (e) {}
+  }
+
+  // 5. CRITIQUE : Pour TOUS les filleuls connus via parrainage/referrals,
+  //    aller lire leur état LIVE dans boutiques & patrons (ne jamais rester figé sur "Essai" !)
+  const missingBtqIds = Array.from(metaMap.keys()).filter((id) => !btqMap.has(id));
+  const missingPatIds = Array.from(metaMap.keys()).filter((id) => !patMap.has(id));
+
+  await Promise.all([
+    missingBtqIds.length > 0
+      ? (async () => {
+          try {
+            const { data, error } = await supabase
+              .from('boutiques')
+              .select('id, proprietaire, nom_boutique, telephone, whatsapp_number, created_at, plan, last_payment_amount, has_paid_annuel, referral_bonus_given')
+              .in('id', missingBtqIds);
+            if (error) {
+              console.warn('[Ambassadeur] Erreur lecture live boutiques filleuls:', error);
+            } else if (Array.isArray(data)) {
+              for (const b of data) btqMap.set(b.id, b);
+            }
+          } catch (err) {
+            console.warn('[Ambassadeur] Exception lecture live boutiques filleuls:', err);
+          }
+        })()
+      : Promise.resolve(),
+    missingPatIds.length > 0
+      ? (async () => {
+          try {
+            const { data, error } = await supabase
+              .from('patrons')
+              .select('id, nom, nom_boutique, telephone, created_at, subscription_status, has_paid_annuel, referral_bonus_given')
+              .in('id', missingPatIds);
+            if (error) {
+              console.warn('[Ambassadeur] Erreur lecture live patrons filleuls:', error);
+            } else if (Array.isArray(data)) {
+              for (const p of data) patMap.set(p.id, p);
+            }
+          } catch (err) {
+            console.warn('[Ambassadeur] Exception lecture live patrons filleuls:', err);
+          }
+        })()
+      : Promise.resolve(),
+  ]);
+
+  const results: FilleulInfo[] = [];
+  for (const [fid, referralMeta] of metaMap.entries()) {
+    results.push(
+      buildMergedFilleulInfo({
+        id: fid,
+        referralMeta,
+        liveBoutique: btqMap.get(fid),
+        livePatron: patMap.get(fid),
+      })
+    );
   }
 
   return results;

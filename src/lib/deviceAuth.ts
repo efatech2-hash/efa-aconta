@@ -6,6 +6,7 @@ import { generateReferralCode } from './ambassadeur';
 import { safeSupabaseWrite } from './supabaseHelper';
 import { uploadProfilePhoto } from './productStorage';
 import { isBoutiqueBlockedRecord, BOUTIQUE_BLOCKED_MESSAGE } from './boutiqueBlock';
+import { generateUUID } from './uuid';
 
 export interface EfaBoutiqueRecord {
   id: string;
@@ -510,26 +511,12 @@ export async function createBoutique({
 
         if (!parrainId) {
           try {
-            const { data: pByRef } = await supabase
-              .from('patrons')
-              .select('id, nom, nom_boutique')
-              .eq('referral_code', cleanReferredBy)
-              .maybeSingle();
-            if (pByRef) {
-              parrainId = pByRef.id;
-              parrainNom = pByRef.nom || pByRef.nom_boutique || 'Parrain EFA';
-            }
-          } catch {}
-        }
-
-        if (!parrainId) {
-          try {
             const safeRefFilter = cleanReferredBy.replace(/[,()\\'";]/g, '').trim();
             if (safeRefFilter) {
               const { data: parrainBtq } = await supabase
                 .from('boutiques')
                 .select('id, proprietaire, nom_boutique, patron_id')
-                .or(`referral_code.eq.${safeRefFilter},code_parrainage.eq.${safeRefFilter}`)
+                .eq('referral_code', safeRefFilter)
                 .limit(1)
                 .maybeSingle();
               if (parrainBtq) {
@@ -546,20 +533,22 @@ export async function createBoutique({
         if (resolvedParrainId !== boutiqueId) {
           try {
             const referralEntry = {
-              id: singleRefId,
+              id: generateUUID(),
               parrain_id: resolvedParrainId,
               filleul_id: boutiqueId,
               status: 'pending',
               reward_given: false,
               parrain_code: cleanReferredBy,
               filleul_code: referralCode,
-              parrain_nom: parrainNom,
-              filleul_nom: nomBoutique.trim(),
-              filleul_plan: 'essai',
               created_at: nowIso,
             };
-            await safeSupabaseWrite('referrals', 'upsert', referralEntry);
-          } catch {}
+            const { error: refErr } = await safeSupabaseWrite('referrals', 'upsert', referralEntry);
+            if (refErr) {
+              console.error('[DeviceAuth CREATE] Erreur insert referrals:', refErr);
+            }
+          } catch (refInsErr) {
+            console.error('[DeviceAuth CREATE] Exception insert referrals:', refInsErr);
+          }
 
           // INSERT UNIQUE (1 seule ligne par patron filleul principal) dans table `parrainage`
           const { data: existingSignupParr } = await supabase
@@ -576,10 +565,8 @@ export async function createBoutique({
               filleul_id: boutiqueId,
               boutique_id: boutiqueId,
               lien_code: cleanReferredBy,
-              filleul_nom: nomBoutique.trim(),
-              filleul_phone: finalTelephone,
               status: 'attente',
-              mois_gagnes: 0,
+              statut: 'attente',
               date_inscription: nowIso,
             };
 

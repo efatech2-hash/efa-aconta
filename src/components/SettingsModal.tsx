@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   KeyRound,
   Shield,
@@ -32,6 +32,7 @@ import {
   Bell,
   FileText,
   ChevronRight,
+  Loader2,
 } from 'lucide-react';
 import { LegalModal, type LegalModalType } from './LegalModals';
 import type { Patron, CurrentUser, Employe } from '../lib/types';
@@ -128,16 +129,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [patronNom, setPatronNom] = useState(patron.nom);
   const [patronPhotoUrl, setPatronPhotoUrl] = useState<string>(patron.photo_url || '');
   const [isSavingProfilPatron, setIsSavingProfilPatron] = useState(false);
+  const saveProfilLockRef = useRef(false);
   const [profilPatronFeedback, setProfilPatronFeedback] = useState<string | null>(null);
 
   // BLOC 2: Ma Boutique (Nom de la boutique uniquement + bouton Modifier à côté)
   const [boutiqueNom, setBoutiqueNom] = useState(patron.nom_boutique || '');
   const [isSavingBoutiqueBloc, setIsSavingBoutiqueBloc] = useState(false);
+  const saveBoutiqueLockRef = useRef(false);
   const [boutiqueBlocFeedback, setBoutiqueBlocFeedback] = useState<string | null>(null);
 
   // MODIF 6: Modifier Nom employé
   const [editingEmp, setEditingEmp] = useState<Employe | null>(null);
   const [editEmpNom, setEditEmpNom] = useState('');
+  const [isSavingEditEmp, setIsSavingEditEmp] = useState(false);
+  const saveEditEmpLockRef = useRef(false);
+  const [isSavingPin, setIsSavingPin] = useState(false);
+  const savePinLockRef = useRef(false);
+  const [isSavingOtpReset, setIsSavingOtpReset] = useState(false);
+  const saveOtpResetLockRef = useRef(false);
 
   // Appareils connectés (Multi-devices)
   const [devicesList, setDevicesList] = useState<EfaDeviceRecord[]>([]);
@@ -377,7 +386,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // BLOC 1 : Sauvegarde simultanée Photo de profil patron + Nom patron (upload bucket efa-photos + patrons.photo_profil)
   const handleSaveProfilPatron = async () => {
-    if (!patronNom.trim()) return;
+    if (!patronNom.trim() || saveProfilLockRef.current || isSavingProfilPatron) return;
+    saveProfilLockRef.current = true;
     setIsSavingProfilPatron(true);
     setProfilPatronFeedback(null);
     const newNom = patronNom.trim();
@@ -472,6 +482,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       console.error('Erreur sauvegarde profil patron:', err);
       setProfilPatronFeedback(err?.message || 'Erreur lors de la modification');
     } finally {
+      saveProfilLockRef.current = false;
       setIsSavingProfilPatron(false);
     }
   };
@@ -502,7 +513,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // BLOC 2 : Sauvegarde Nom de la boutique uniquement (UPDATE boutiques SET nom_boutique = ... WHERE id = boutique_actuelle)
   const handleSaveBoutiqueBloc = async () => {
-    if (!boutiqueNom.trim()) return;
+    if (!boutiqueNom.trim() || saveBoutiqueLockRef.current || isSavingBoutiqueBloc) return;
+    saveBoutiqueLockRef.current = true;
     setIsSavingBoutiqueBloc(true);
     setBoutiqueBlocFeedback(null);
     const newNom = boutiqueNom.trim();
@@ -615,13 +627,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       console.error('Erreur sauvegarde boutique:', err);
       setBoutiqueBlocFeedback(err?.message || 'Erreur lors de la modification');
     } finally {
+      saveBoutiqueLockRef.current = false;
       setIsSavingBoutiqueBloc(false);
     }
   };
 
   const handleSaveEditEmpNom = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingEmp || !editEmpNom.trim()) return;
+    if (!editingEmp || !editEmpNom.trim() || saveEditEmpLockRef.current || isSavingEditEmp) return;
+    saveEditEmpLockRef.current = true;
+    setIsSavingEditEmp(true);
     const newNom = editEmpNom.trim();
     const oldNom = editingEmp.nom;
     try {
@@ -646,6 +661,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onDataRefresh?.();
     } catch (err) {
       console.error(err);
+    } finally {
+      saveEditEmpLockRef.current = false;
+      setIsSavingEditEmp(false);
     }
   };
 
@@ -749,6 +767,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // Soumission changement de PIN normal
   const handleChangePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savePinLockRef.current || isSavingPin) return;
     setPinFeedback(null);
 
     if (newPin.length !== 4 || confirmPin.length !== 4) {
@@ -761,51 +780,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
 
-    // Récupérer le pin_hash de l'utilisateur actif
-    let currentHash = patron.pin_hash;
-    if (currentUser.role === 'vendeuse') {
-      const emp = await db.employes.get(currentUser.id);
-      if (emp) currentHash = emp.pin_hash;
+    savePinLockRef.current = true;
+    setIsSavingPin(true);
+    try {
+      // Récupérer le pin_hash de l'utilisateur actif
+      let currentHash = patron.pin_hash;
+      if (currentUser.role === 'vendeuse') {
+        const emp = await db.employes.get(currentUser.id);
+        if (emp) currentHash = emp.pin_hash;
+      }
+
+      const isValidOld = await verifyPin(oldPin, currentHash);
+      if (!isValidOld) {
+        setPinFeedback("L'ancien code PIN est incorrect !");
+        speakFrench('Ancien code PIN incorrect');
+        return;
+      }
+
+      const hashed = await hashPin(newPin);
+
+      if (currentUser.role === 'patron') {
+        const updated = { ...patron, pin_hash: hashed, pin_code: newPin, code_pin: newPin };
+        await db.patrons.update(patron.id, { pin_hash: hashed, pin_code: newPin, code_pin: newPin });
+        localStorage.setItem('efa_patron_pin', newPin);
+        sessionStorage.setItem('efa_patron_pin', newPin);
+        try {
+          await supabase.from('patrons').update({ pin_hash: hashed, pin_code: newPin, code_pin: newPin }).eq('id', patron.id);
+        } catch {}
+        await queueSyncItem('patrons', 'update', patron.id, updated);
+        onPatronUpdated(updated);
+      } else {
+        await db.employes.update(currentUser.id, { pin_hash: hashed, pin_code: newPin, code_pin: newPin });
+        try {
+          await supabase.from('employes').update({ pin_hash: hashed, pin_code: newPin, code_pin: newPin }).eq('id', currentUser.id);
+        } catch {}
+        await queueSyncItem('employes', 'update', currentUser.id, { pin_hash: hashed, pin_code: newPin, code_pin: newPin });
+      }
+
+      setIsPinSuccess(true);
+      setPinFeedback('Code PIN modifié avec succès !');
+      speakFrench('Ton nouveau code PIN est enregistré avec succès.');
+
+      setTimeout(() => {
+        setIsChangingPin(false);
+        setIsPinSuccess(false);
+        setOldPin('');
+        setNewPin('');
+        setConfirmPin('');
+      }, 1500);
+    } finally {
+      savePinLockRef.current = false;
+      setIsSavingPin(false);
     }
-
-    const isValidOld = await verifyPin(oldPin, currentHash);
-    if (!isValidOld) {
-      setPinFeedback("L'ancien code PIN est incorrect !");
-      speakFrench('Ancien code PIN incorrect');
-      return;
-    }
-
-    const hashed = await hashPin(newPin);
-
-    if (currentUser.role === 'patron') {
-      const updated = { ...patron, pin_hash: hashed, pin_code: newPin, code_pin: newPin };
-      await db.patrons.update(patron.id, { pin_hash: hashed, pin_code: newPin, code_pin: newPin });
-      localStorage.setItem('efa_patron_pin', newPin);
-      sessionStorage.setItem('efa_patron_pin', newPin);
-      try {
-        await supabase.from('patrons').update({ pin_hash: hashed, pin_code: newPin, code_pin: newPin }).eq('id', patron.id);
-      } catch {}
-      await queueSyncItem('patrons', 'update', patron.id, updated);
-      onPatronUpdated(updated);
-    } else {
-      await db.employes.update(currentUser.id, { pin_hash: hashed, pin_code: newPin, code_pin: newPin });
-      try {
-        await supabase.from('employes').update({ pin_hash: hashed, pin_code: newPin, code_pin: newPin }).eq('id', currentUser.id);
-      } catch {}
-      await queueSyncItem('employes', 'update', currentUser.id, { pin_hash: hashed, pin_code: newPin, code_pin: newPin });
-    }
-
-    setIsPinSuccess(true);
-    setPinFeedback('Code PIN modifié avec succès !');
-    speakFrench('Ton nouveau code PIN est enregistré avec succès.');
-
-    setTimeout(() => {
-      setIsChangingPin(false);
-      setIsPinSuccess(false);
-      setOldPin('');
-      setNewPin('');
-      setConfirmPin('');
-    }, 1500);
   };
 
   // Envoi OTP simulé sur WhatsApp
@@ -819,6 +845,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleValidateOtpReset = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saveOtpResetLockRef.current || isSavingOtpReset) return;
     if (enteredOtp !== generatedOtp) {
       setOtpFeedback('Code OTP incorrect, vérifie tes messages WhatsApp.');
       return;
@@ -829,34 +856,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
 
-    const hashed = await hashPin(otpResetNewPin);
-    if (currentUser.role === 'patron') {
-      const updated = { ...patron, pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin };
-      await db.patrons.update(patron.id, { pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin });
-      localStorage.setItem('efa_patron_pin', otpResetNewPin);
-      sessionStorage.setItem('efa_patron_pin', otpResetNewPin);
-      try {
-        await supabase.from('patrons').update({ pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin }).eq('id', patron.id);
-      } catch {}
-      await queueSyncItem('patrons', 'update', patron.id, updated);
-      onPatronUpdated(updated);
-    } else {
-      await db.employes.update(currentUser.id, { pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin });
-      try {
-        await supabase.from('employes').update({ pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin }).eq('id', currentUser.id);
-      } catch {}
-      await queueSyncItem('employes', 'update', currentUser.id, { pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin });
+    saveOtpResetLockRef.current = true;
+    setIsSavingOtpReset(true);
+    try {
+      const hashed = await hashPin(otpResetNewPin);
+      if (currentUser.role === 'patron') {
+        const updated = { ...patron, pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin };
+        await db.patrons.update(patron.id, { pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin });
+        localStorage.setItem('efa_patron_pin', otpResetNewPin);
+        sessionStorage.setItem('efa_patron_pin', otpResetNewPin);
+        try {
+          await supabase.from('patrons').update({ pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin }).eq('id', patron.id);
+        } catch {}
+        await queueSyncItem('patrons', 'update', patron.id, updated);
+        onPatronUpdated(updated);
+      } else {
+        await db.employes.update(currentUser.id, { pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin });
+        try {
+          await supabase.from('employes').update({ pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin }).eq('id', currentUser.id);
+        } catch {}
+        await queueSyncItem('employes', 'update', currentUser.id, { pin_hash: hashed, pin_code: otpResetNewPin, code_pin: otpResetNewPin });
+      }
+
+      speakFrench('Code PIN réinitialisé avec succès !');
+      setOtpFeedback('Succès ! PIN réinitialisé.');
+
+      setTimeout(() => {
+        setIsOtpResetMode(false);
+        setGeneratedOtp(null);
+        setEnteredOtp('');
+        setOtpResetNewPin('');
+      }, 1500);
+    } finally {
+      saveOtpResetLockRef.current = false;
+      setIsSavingOtpReset(false);
     }
-
-    speakFrench('Code PIN réinitialisé avec succès !');
-    setOtpFeedback('Succès ! PIN réinitialisé.');
-
-    setTimeout(() => {
-      setIsOtpResetMode(false);
-      setGeneratedOtp(null);
-      setEnteredOtp('');
-      setOtpResetNewPin('');
-    }, 1500);
   };
 
   return (
@@ -1115,9 +1149,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               type="button"
               onClick={handleSaveProfilPatron}
               disabled={isSavingProfilPatron}
-              className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-98 text-white font-black text-xs sm:text-sm shadow-xs transition cursor-pointer flex items-center justify-center gap-2"
+              className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-98 text-white font-black text-xs sm:text-sm shadow-xs transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <Check className="w-4 h-4 stroke-[2.5]" />
+              {isSavingProfilPatron ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Check className="w-4 h-4 stroke-[2.5]" />
+              )}
               <span>{isSavingProfilPatron ? 'Modification en cours...' : 'Modifier'}</span>
             </button>
             {profilPatronFeedback && (
@@ -1150,9 +1188,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="button"
                 onClick={handleSaveBoutiqueBloc}
                 disabled={isSavingBoutiqueBloc}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-xs transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0"
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-xs transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Check className="w-4 h-4 stroke-[2.5]" />
+                {isSavingBoutiqueBloc ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4 stroke-[2.5]" />
+                )}
                 <span>{isSavingBoutiqueBloc ? '...' : 'Modifier'}</span>
               </button>
             </div>
@@ -1325,10 +1367,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <button
                 type="submit"
-                className="w-full py-3 rounded-xl bg-[#6C5CE7] text-white font-black text-sm flex items-center justify-center gap-2 shadow"
+                disabled={isSavingPin}
+                className="w-full py-3 rounded-xl bg-[#6C5CE7] text-white font-black text-sm flex items-center justify-center gap-2 shadow cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Check className="w-4 h-4 stroke-[3]" />
-                <span>ENREGISTRER LE NOUVEAU PIN</span>
+                {isSavingPin ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4 stroke-[3]" />
+                )}
+                <span>{isSavingPin ? 'Enregistrement...' : 'ENREGISTRER LE NOUVEAU PIN'}</span>
               </button>
             </form>
           )}
@@ -1389,10 +1436,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <button
                 type="submit"
-                className="w-full py-3 rounded-xl bg-emerald-600 text-white font-black text-sm flex items-center justify-center gap-2 shadow"
+                disabled={isSavingOtpReset}
+                className="w-full py-3 rounded-xl bg-emerald-600 text-white font-black text-sm flex items-center justify-center gap-2 shadow cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Check className="w-4 h-4 stroke-[3]" />
-                <span>RÉINITIALISER MON PIN</span>
+                {isSavingOtpReset ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4 stroke-[3]" />
+                )}
+                <span>{isSavingOtpReset ? 'Enregistrement...' : 'RÉINITIALISER MON PIN'}</span>
               </button>
             </form>
           )}
@@ -1658,9 +1710,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black shadow-md transition cursor-pointer"
+                  disabled={isSavingEditEmp}
+                  className="flex-1 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black shadow-md transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Enregistrer
+                  {isSavingEditEmp && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isSavingEditEmp ? 'Enregistrement...' : 'Enregistrer'}</span>
                 </button>
               </div>
             </form>

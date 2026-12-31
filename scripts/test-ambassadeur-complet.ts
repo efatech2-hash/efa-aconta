@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import {
   isAnnualPlan,
   classifyFilleul,
+  buildMergedFilleulInfo,
   computePreservedParrainBonusUpdate,
 } from '../src/lib/ambassadeur';
 
@@ -635,7 +636,375 @@ async function runTests() {
     console.log('✅ TEST 7 PASS : Contrats statiques SQL, server.ts, ambassadeur.ts, EfaAdmin.tsx et AmbassadriceScreen.tsx validés');
   }
 
-  console.log('\n🎉 TOUS LES TESTS AMBASSADEUR COMPLET : 7 / 7 PASS');
+  // -------------------------------------------------------------------------
+  // TEST 8 : Scénario réel post-déploiement (filleul figé en "attente"/"essai"
+  //          dans parrainage/referrals, activé ensuite en mensuel puis 1 AN)
+  // -------------------------------------------------------------------------
+  {
+    const sim = createAtomicReferralSimulator(fixedNow);
+
+    // 1. Parrain démarré en mensuel, filleul inscrit via son lien (lignes figées à l'inscription)
+    sim.boutiques.set('parrain_sync', {
+      id: 'parrain_sync',
+      nom_boutique: 'Boutique Parrain Sync',
+      plan: 'populaire_avance_mensuel',
+      subscription_status: 'populaire_avance',
+      subscription_end_date: end30,
+      last_payment_amount: 3000,
+      has_paid_annuel: false,
+      referral_bonus_given: false,
+      referral_code: 'EFA-SYNC1',
+      bonus_days_earned: 0,
+      referrals_count: 1,
+    });
+    sim.boutiques.set('filleul_sync', {
+      id: 'filleul_sync',
+      nom_boutique: 'Boutique Filleul Sync',
+      plan: 'essai',
+      subscription_status: 'trial',
+      subscription_end_date: end30,
+      last_payment_amount: 0,
+      has_paid_annuel: false,
+      referral_bonus_given: false,
+      referred_by: 'EFA-SYNC1',
+      bonus_days_earned: 0,
+      referrals_count: 0,
+    });
+
+    // Lignes créées à l'inscription : figées sur 'pending' / 'essai' / 'en_attente'
+    const frozenRefMeta = {
+      nom: 'Boutique Filleul Sync',
+      nom_boutique: 'Boutique Filleul Sync',
+      plan: 'essai',
+      isRewarded: false,
+      isPendingAnnual: false,
+    };
+
+    const atSignup = buildMergedFilleulInfo({
+      id: 'filleul_sync',
+      referralMeta: frozenRefMeta,
+      liveBoutique: sim.boutiques.get('filleul_sync'),
+      livePatron: null,
+    });
+    assert.equal(atSignup.statutText, 'Essai');
+
+    // 2. Admin active le filleul en mensuel 3 000 F => l'écran Ambassadeur DOIT refléter live "Payé 30j (non éligible)"
+    sim.updateBoutique('filleul_sync', {
+      plan: 'populaire_avance_mensuel',
+      subscription_status: 'populaire_avance',
+      subscription_end_date: end30,
+      last_payment_amount: 3000,
+      has_paid_annuel: false,
+    });
+    const afterMonthly = buildMergedFilleulInfo({
+      id: 'filleul_sync',
+      referralMeta: frozenRefMeta, // volontairement toujours figé sur 'essai'
+      liveBoutique: sim.boutiques.get('filleul_sync'),
+      livePatron: null,
+    });
+    assert.equal(
+      afterMonthly.statutText,
+      'Payé 30j (non éligible)',
+      'Le filleul activé en mensuel ne doit JAMAIS rester affiché Essai'
+    );
+    assert.equal(afterMonthly.isPendingAnnualReward, false);
+    assert.equal(afterMonthly.isBonusAwarded, false);
+
+    // 3. Admin active le filleul en 1 AN (33 000 F) alors que le parrain est toujours en mensuel
+    sim.updateBoutique('filleul_sync', {
+      plan: 'populaire_avance_annuel',
+      subscription_status: 'populaire_avance',
+      subscription_end_date: end365,
+      last_payment_amount: 33000,
+      has_paid_annuel: true,
+    });
+    const pendRes = await sim.rewardReferralBonus('filleul_sync');
+    assert.equal(pendRes.success, false);
+    assert.equal(pendRes.pending, true);
+    assert.equal(sim.boutiques.get('parrain_sync')?.bonus_days_earned, 0);
+
+    const afterFilleulAnnual = buildMergedFilleulInfo({
+      id: 'filleul_sync',
+      referralMeta: { ...frozenRefMeta, isPendingAnnual: true },
+      liveBoutique: sim.boutiques.get('filleul_sync'),
+      livePatron: null,
+    });
+    assert.equal(afterFilleulAnnual.statutText, 'Payé 1 AN (En attente du parrain ⏳)');
+    assert.equal(afterFilleulAnnual.isPendingAnnualReward, true);
+    assert.equal(afterFilleulAnnual.isBonusAwarded, false);
+
+    // 4. Vérification même sans flag meta isPendingAnnual (données live seules)
+    const afterFilleulAnnualLiveOnly = buildMergedFilleulInfo({
+      id: 'filleul_sync',
+      referralMeta: frozenRefMeta,
+      liveBoutique: sim.boutiques.get('filleul_sync'),
+      livePatron: null,
+    });
+    assert.equal(afterFilleulAnnualLiveOnly.statutText, 'Payé 1 AN (En attente du parrain ⏳)');
+    assert.equal(afterFilleulAnnualLiveOnly.isPendingAnnualReward, true);
+
+    // 5. Parrain passe en 1 AN (populaire_avance_annuel) => +60j débloqués UNE SEULE FOIS, plan préservé
+    sim.updateBoutique('parrain_sync', {
+      plan: 'populaire_avance_annuel',
+      subscription_status: 'populaire_avance',
+      subscription_end_date: end365,
+      last_payment_amount: 33000,
+      has_paid_annuel: true,
+    });
+    const unlockFirst = await sim.unlockPendingReferralBonuses('parrain_sync');
+    assert.equal(unlockFirst.success, true);
+    assert.equal(unlockFirst.unlocked_count, 1);
+    assert.equal(unlockFirst.total_bonus_days, 60);
+    assert.equal(sim.boutiques.get('parrain_sync')?.bonus_days_earned, 60);
+    assert.equal(sim.boutiques.get('parrain_sync')?.subscription_status, 'populaire_avance');
+
+    const parrainEndDays = Math.round(
+      (new Date(sim.boutiques.get('parrain_sync')!.subscription_end_date).getTime() - new Date(fixedNow).getTime()) / 86400000
+    );
+    assert.equal(parrainEndDays, 425, 'Parrain doit passer de 365j à 425j (+60j exactement)');
+
+    const afterUnlock = buildMergedFilleulInfo({
+      id: 'filleul_sync',
+      referralMeta: frozenRefMeta,
+      liveBoutique: sim.boutiques.get('filleul_sync'),
+      livePatron: null,
+    });
+    assert.equal(afterUnlock.statutText, 'Payé 1 AN (Bonus +60j donné ✅)');
+    assert.equal(afterUnlock.isBonusAwarded, true);
+    assert.equal(afterUnlock.isPendingAnnualReward, false);
+
+    // Idempotence : re-lancer reward ou unlock ne donne JAMAIS de doublon
+    const retryReward = await sim.rewardReferralBonus('filleul_sync');
+    assert.equal(retryReward.already_rewarded, true);
+    const retryUnlock = await sim.unlockPendingReferralBonuses('parrain_sync');
+    assert.equal(retryUnlock.unlocked_count, 0);
+    assert.equal(sim.boutiques.get('parrain_sync')?.bonus_days_earned, 60);
+
+    // 6. Contrats statiques anti-regression sur la synchronisation live & logs RPC
+    const deviceAuthSrc = fs.readFileSync('src/lib/deviceAuth.ts', 'utf8');
+    assert.ok(
+      deviceAuthSrc.includes('id: generateUUID()') && !deviceAuthSrc.includes("id: 'parr_'"),
+      'deviceAuth.ts doit insérer un UUID valide dans public.referrals (jamais parr_*)'
+    );
+
+    const ambSrc = fs.readFileSync('src/lib/ambassadeur.ts', 'utf8');
+    assert.ok(
+      ambSrc.includes('RPC reward_referral_bonus retour complet:') &&
+        ambSrc.includes('RPC unlock_pending_referral_bonuses retour complet:'),
+      'ambassadeur.ts doit journaliser le retour complet des RPC'
+    );
+    assert.ok(
+      ambSrc.includes(".in('id', missingBtqIds)") &&
+        ambSrc.includes(".in('id', missingPatIds)") &&
+        ambSrc.includes(".in('id', filleulIds)"),
+      'ambassadeur.ts doit enrichir les statuts filleuls en live depuis boutiques et patrons'
+    );
+    assert.ok(
+      !ambSrc.includes('.catch(() => {})'),
+      'ambassadeur.ts ne doit pas avaler silencieusement les erreurs Supabase avec .catch(() => {})'
+    );
+
+    const superAdminSrc = fs.readFileSync('src/components/SuperAdminScreen.tsx', 'utf8');
+    assert.ok(
+      superAdminSrc.includes('loadBoutiques(), loadReferrals()') &&
+        superAdminSrc.includes('awaiting_parrain_annual') &&
+        superAdminSrc.includes("from('parrainage')"),
+      'SuperAdminScreen.tsx doit synchroniser parrainage + referrals et afficher awaiting_parrain_annual'
+    );
+    assert.ok(
+      superAdminSrc.includes('bonusRes') && superAdminSrc.includes('unlockRes'),
+      'SuperAdminScreen.tsx doit vérifier et journaliser les retours de bonus et déblocage'
+    );
+
+    const efaAdminSrc = fs.readFileSync('src/pages/EfaAdmin.tsx', 'utf8');
+    assert.ok(
+      efaAdminSrc.includes('ERREUR UPDATE patrons:') && efaAdminSrc.includes('ERREUR UPDATE boutiques:'),
+      'EfaAdmin.tsx doit journaliser les erreurs de mise à jour'
+    );
+
+    const serverSrc = fs.readFileSync('server.ts', 'utf8');
+    assert.ok(
+      serverSrc.includes('[Backend] RPC reward_referral_bonus retour complet:') &&
+        serverSrc.includes('[Backend] RPC unlock_pending_referral_bonuses retour complet:'),
+      'server.ts doit journaliser les retours complets des RPC'
+    );
+
+    console.log('✅ TEST 8 PASS : Sync live filleul (Essai -> Mensuel -> 1 AN attente -> +60j unique), UUID signup & logs RPC complets');
+  }
+
+  // -------------------------------------------------------------------------
+  // TEST 9 : Contrat STRICT du schéma réel de production (information_schema)
+  //          Empêche définitivement toute régression 42703 dans les RPC 000015
+  // -------------------------------------------------------------------------
+  {
+    const PROD_SCHEMA = {
+      boutiques: new Set([
+        'id', 'nom_boutique', 'nom', 'proprietaire', 'patron_id', 'email', 'telephone',
+        'referral_code', 'referred_by_code', 'subscription_end_date', 'subscription_end',
+        'has_paid_annuel', 'is_active', 'last_payment_amount', 'plan', 'status',
+        'created_at', 'updated_at', 'pin_code', 'whatsapp_number', 'whatsapp',
+        'referred_by', 'solde', 'photo_profil', 'logo', 'photo_url', 'adresse', 'genre',
+        'type_boutique', 'statut', 'adresse_boutique', 'referral_bonus_given',
+        'bonus_days_earned', 'referrals_count',
+      ]),
+      parrainage: new Set([
+        'id', 'parrain_id', 'filleul_id', 'lien_code', 'status', 'date_parrainage',
+        'date_inscription', 'patron_id', 'code_parrainage', 'boutique_id', 'statut',
+      ]),
+      patrons: new Set([
+        'id', 'nom', 'telephone', 'phone_country', 'phone_number', 'phone_full',
+        'nom_boutique', 'pin_hash', 'pin_code', 'photo_url', 'genre', 'role',
+        'trial_start_date', 'trial_end_date', 'subscription_status',
+        'subscription_end_date', 'email', 'auto_logout_after_action', 'created_at',
+        'auth_id', 'solde', 'adresse', 'photo_profil', 'referred_by', 'code_parrainage',
+        'filleuls_count', 'photo_devanture', 'code_pin', 'pin', 'abonnement_expire',
+        'abonnement_expire_le', 'date_inscription', 'bonus_days_earned', 'bonus_jours',
+        'jours_bonus', 'is_active', 'has_paid_annuel', 'referral_bonus_given',
+        'referrals_count',
+      ]),
+      referrals: new Set([
+        'id', 'parrain_id', 'filleul_id', 'parrain_code', 'filleul_code',
+        'status', 'reward_given', 'reward_date', 'created_at',
+      ]),
+    };
+
+    const sql15Raw = fs.readFileSync(
+      'supabase/migrations/20261231_000015_referral_align_real_prod_schema.sql',
+      'utf8'
+    );
+    const sql15 = sql15Raw
+      .split('\n')
+      .filter((line) => !line.trimStart().startsWith('--'))
+      .join('\n');
+
+    // Non-destructif & zéro DDL sur les tables
+    assert.ok(!/\bDELETE\s+FROM\b/i.test(sql15), '000015 ne doit contenir aucun DELETE FROM');
+    assert.ok(!/\bALTER\s+TABLE\b/i.test(sql15), '000015 ne doit contenir aucun ALTER TABLE');
+    assert.ok(!/\bDROP\s+(TABLE|COLUMN|INDEX|TRIGGER|FUNCTION)\b/i.test(sql15), '000015 ne doit contenir aucun DROP');
+
+    // Option A, +60j, ordre populaire_avance AVANT populaire, verrou FOR UPDATE, guard profiles
+    assert.ok(sql15.includes("INTERVAL '60 days'"), '000015 doit conserver +60 jours');
+    assert.ok(
+      sql15.indexOf("p_raw_plan LIKE '%populaire_avance%'") < sql15.indexOf("p_raw_plan LIKE '%populaire%'"),
+      '000015 doit tester populaire_avance AVANT populaire'
+    );
+    assert.ok(sql15.includes('FOR UPDATE'), '000015 doit conserver FOR UPDATE');
+    assert.ok(sql15.includes("to_regclass('public.profiles')"), '000015 doit protéger la mise à jour profiles');
+    assert.ok(sql15.includes("to_jsonb(parr_row)") && sql15.includes("to_jsonb(p)->>'mois_gagnes'"), '000015 doit lire les champs optionnels via to_jsonb');
+
+    // Vérifier chaque alias.colonne dans le SQL exécutable (hors littéraux entre quotes simples)
+    const sqlNoStrings = sql15.replace(/'(?:''|[^'])*'/g, "''");
+    const aliasToTable: Record<string, keyof typeof PROD_SCHEMA> = {
+      btq: 'boutiques',
+      btq_row: 'boutiques',
+      f_btq: 'boutiques',
+      v_parrain_btq_lookup: 'boutiques',
+      pat: 'patrons',
+      pat_row: 'patrons',
+      f_pat: 'patrons',
+      v_parrain_pat_lookup: 'patrons',
+      ref_row: 'referrals',
+      r: 'referrals',
+      parr_row: 'parrainage',
+      p: 'parrainage',
+    };
+
+    const checkedRefs: string[] = [];
+    for (const [alias, table] of Object.entries(aliasToTable)) {
+      const re = new RegExp(`\\b${alias}\\.([a-z_][a-z0-9_]*)\\b`, 'g');
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(sqlNoStrings)) !== null) {
+        const col = m[1];
+        checkedRefs.push(`${alias}.${col} (${table})`);
+        assert.ok(
+          PROD_SCHEMA[table].has(col),
+          `Colonne inexistante en production détectée dans 000015 : ${alias}.${col} (table public.${table})`
+        );
+      }
+    }
+    assert.ok(checkedRefs.length >= 25, `Au moins 25 références alias.colonne vérifiées (trouvé: ${checkedRefs.length})`);
+
+    // Vérifier chaque colonne dans INSERT INTO public.<table> (<cols>)
+    const insertRe = /INSERT\s+INTO\s+public\.(boutiques|patrons|referrals|parrainage)\s*\(([^)]+)\)/gi;
+    let insMatch: RegExpExecArray | null;
+    while ((insMatch = insertRe.exec(sqlNoStrings)) !== null) {
+      const table = insMatch[1].toLowerCase() as keyof typeof PROD_SCHEMA;
+      const cols = insMatch[2].split(',').map((c) => c.trim().toLowerCase()).filter(Boolean);
+      for (const col of cols) {
+        assert.ok(
+          PROD_SCHEMA[table].has(col),
+          `INSERT dans 000015 référence une colonne inexistante : public.${table}.${col}`
+        );
+      }
+    }
+
+    // Vérifier chaque colonne assignée dans UPDATE public.<table> SET ... WHERE
+    const updateRe = /UPDATE\s+public\.(boutiques|patrons|referrals|parrainage)\s+SET\s+([\s\S]*?)\s+WHERE\b/gi;
+    let updMatch: RegExpExecArray | null;
+    while ((updMatch = updateRe.exec(sqlNoStrings)) !== null) {
+      const table = updMatch[1].toLowerCase() as keyof typeof PROD_SCHEMA;
+      const setClause = updMatch[2];
+      // Extraire les identifiants à gauche de "=" au niveau supérieur
+      const assignRe = /(?:^|,)\s*([a-z_][a-z0-9_]*)\s*=/gi;
+      let aMatch: RegExpExecArray | null;
+      while ((aMatch = assignRe.exec(setClause)) !== null) {
+        const col = aMatch[1].toLowerCase();
+        assert.ok(
+          PROD_SCHEMA[table].has(col),
+          `UPDATE dans 000015 référence une colonne inexistante : public.${table}.${col}`
+        );
+      }
+    }
+
+    // Vérifier aussi les colonnes des SELECT ... INTO ... FROM public.<table>
+    const selectIntoRe = /SELECT\s+([\s\S]*?)\s+INTO\s+\w+\s+FROM\s+public\.(boutiques|patrons|referrals|parrainage)\b/gi;
+    let selMatch: RegExpExecArray | null;
+    while ((selMatch = selectIntoRe.exec(sqlNoStrings)) !== null) {
+      const colList = selMatch[1].trim();
+      const table = selMatch[2].toLowerCase() as keyof typeof PROD_SCHEMA;
+      if (colList === '*') continue;
+      for (const rawCol of colList.split(',')) {
+        const col = rawCol.trim().toLowerCase();
+        if (!col || !/^[a-z_][a-z0-9_]*$/.test(col)) continue;
+        checkedRefs.push(`SELECT ${table}.${col}`);
+        assert.ok(
+          PROD_SCHEMA[table].has(col),
+          `SELECT dans 000015 référence une colonne inexistante : public.${table}.${col}`
+        );
+      }
+    }
+
+    // Vérifier qu'aucune ancienne colonne cassée ne traîne dans les SELECT/INSERT/UPDATE TypeScript
+    const deviceAuthSrc = fs.readFileSync('src/lib/deviceAuth.ts', 'utf8');
+    assert.ok(!deviceAuthSrc.includes("code_parrainage.eq."), 'deviceAuth.ts ne doit plus chercher boutiques.code_parrainage');
+    assert.ok(
+      !/\.from\('patrons'\)[\s\S]{0,120}\.eq\('referral_code'/.test(deviceAuthSrc),
+      'deviceAuth.ts ne doit plus chercher patrons.referral_code'
+    );
+    assert.ok(
+      !deviceAuthSrc.includes('filleul_plan:') &&
+        !deviceAuthSrc.includes('filleul_phone:') &&
+        !deviceAuthSrc.includes('mois_gagnes:'),
+      'deviceAuth.ts ne doit plus insérer filleul_plan / filleul_phone / mois_gagnes'
+    );
+
+    const ambSrc = fs.readFileSync('src/lib/ambassadeur.ts', 'utf8');
+    assert.ok(
+      !ambSrc.includes("select('id, nom_boutique, plan, forfait") &&
+        !ambSrc.includes("select('id, nom, nom_boutique, telephone, created_at, plan, forfait"),
+      'ambassadeur.ts ne doit plus sélectionner plan/forfait/last_payment_amount/prix sur patrons'
+    );
+
+    const serverSrc = fs.readFileSync('server.ts', 'utf8');
+    assert.ok(
+      !serverSrc.includes("select('subscription_status, current_plan, plan, forfait"),
+      'server.ts ne doit plus sélectionner current_plan/plan/forfait/fin_abonnement sur patrons'
+    );
+
+    console.log(`✅ TEST 9 PASS : Contrat schéma réel de production validé (${checkedRefs.length} références SQL + INSERT/UPDATE + requêtes TS)`);
+  }
+
+  console.log('\n🎉 TOUS LES TESTS AMBASSADEUR COMPLET : 9 / 9 PASS');
 }
 
 runTests().catch((err) => {

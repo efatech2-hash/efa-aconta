@@ -196,7 +196,7 @@ export interface Parrainage {
   filleul_nom: string;
   lien_code: string;
   filleul_phone: string;
-  status: 'attente' | 'valide' | 'fraude';
+  status: 'attente' | 'en_attente_parrain' | 'valide' | 'fraude';
   mois_gagnes: number;
   clics?: number; // Correction 10: clics
   conversions?: number; // Correction 10: conversions

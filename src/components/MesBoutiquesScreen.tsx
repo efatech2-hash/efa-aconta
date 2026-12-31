@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Store,
   Plus,
@@ -14,6 +14,7 @@ import {
   Lock,
   Layers,
   ArrowRight,
+  Loader2,
 } from 'lucide-react';
 import type { Patron, Produit, Employe } from '../lib/types';
 import { db } from '../lib/db';
@@ -66,6 +67,7 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [newStoreName, setNewStoreName] = useState('');
   const [isCreating, setIsCreating] = useState(false);
+  const createLockRef = useRef(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
   // Appareil actuel verrouillé
@@ -164,29 +166,36 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (createLockRef.current || isCreating) return;
     if (!newStoreName.trim()) {
       setCreateError('Indiquez un nom pour la boutique.');
       return;
     }
 
+    createLockRef.current = true;
     setIsCreating(true);
     setCreateError(null);
 
-    const res = await createSubBoutique({
-      mainPatron: patron,
-      nom: newStoreName.trim(),
-    });
+    try {
+      const res = await createSubBoutique({
+        mainPatron: patron,
+        nom: newStoreName.trim(),
+      });
 
-    setIsCreating(false);
-
-    if (res.success && res.boutique) {
-      setIsAddModalOpen(false);
-      speakFrench(`${res.boutique.nom_boutique} créée avec succès !`);
-      showToast(`✅ ${res.boutique.nom_boutique} créée avec succès !`);
-      await loadStoresAndStats();
-      if (onRefreshData) onRefreshData();
-    } else {
-      setCreateError(res.error || 'Erreur lors de la création.');
+      if (res.success && res.boutique) {
+        setIsAddModalOpen(false);
+        speakFrench(`${res.boutique.nom_boutique} créée avec succès !`);
+        showToast(`✅ ${res.boutique.nom_boutique} créée avec succès !`);
+        await loadStoresAndStats();
+        if (onRefreshData) onRefreshData();
+      } else {
+        setCreateError(res.error || 'Erreur lors de la création.');
+      }
+    } catch (err: any) {
+      setCreateError(err?.message || 'Erreur lors de la création.');
+    } finally {
+      createLockRef.current = false;
+      setIsCreating(false);
     }
   };
 
@@ -707,9 +716,10 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
                 <button
                   type="submit"
                   disabled={isCreating || !newStoreName.trim()}
-                  className="flex-1 py-3.5 px-4 rounded-2xl bg-[#6C5CE7] text-white font-black text-sm hover:bg-[#5b4cc4] transition shadow-lg shadow-purple-500/25 disabled:opacity-50"
+                  className="flex-1 py-3.5 px-4 rounded-2xl bg-[#6C5CE7] text-white font-black text-sm hover:bg-[#5b4cc4] transition shadow-lg shadow-purple-500/25 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  {isCreating ? 'Création...' : 'Créer la boutique'}
+                  {isCreating && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isCreating ? 'Création...' : 'Créer la boutique'}</span>
                 </button>
               </div>
             </form>

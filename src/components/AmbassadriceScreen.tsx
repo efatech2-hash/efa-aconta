@@ -73,15 +73,21 @@ export const AmbassadriceScreen: React.FC<AmbassadriceScreenProps> = ({
           // Fallback sur la prop historique parrainages
           const mapped: FilleulInfo[] = parrainages.map((p) => {
             const isAnnual = p.status === 'valide';
+            const isPending = p.status === 'en_attente_parrain';
             return {
-              id: p.id,
+              id: p.filleul_id || p.id,
               nom: p.filleul_nom,
               nom_boutique: p.filleul_nom,
               telephone: p.filleul_phone,
               created_at: p.date_inscription,
-              plan: isAnnual ? 'pro_annuel' : 'essai',
-              statutText: isAnnual ? 'Payé 1 AN (Bonus +60j donné ✅)' : 'Essai',
+              plan: isAnnual ? 'pro_annuel' : isPending ? 'annuel_attente' : 'essai',
+              statutText: isAnnual
+                ? 'Payé 1 AN (Bonus +60j donné ✅)'
+                : isPending
+                ? 'Payé 1 AN (En attente du parrain ⏳)'
+                : 'Essai',
               isBonusAwarded: isAnnual,
+              isPendingAnnualReward: isPending,
             };
           });
           setFilleulsList(mapped);
@@ -99,7 +105,7 @@ export const AmbassadriceScreen: React.FC<AmbassadriceScreenProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [referralCode, parrainages]);
+  }, [referralCode, patron.id, parrainages]);
 
   // Filleuls validés ayant déclenché le bonus +60j (hors en attente Option A)
   const filleulsValides = filleulsList.filter((f) => f.isBonusAwarded === true);
@@ -110,7 +116,7 @@ export const AmbassadriceScreen: React.FC<AmbassadriceScreenProps> = ({
   const pendingCount = pendingRewards.length;
 
   // Total jours / mois gratuits gagnés (+60j = 2 mois par filleul validé)
-  const totalJoursGagnes = patron.bonus_days_earned || countValides * 60;
+  const totalJoursGagnes = Math.max(Number(patron.bonus_days_earned) || 0, countValides * 60);
   const totalMoisGagnes = Math.floor(totalJoursGagnes / 30);
 
   // Génération du QR Code

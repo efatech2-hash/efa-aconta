@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
-import { X, Search, Check, PackagePlus } from 'lucide-react';
+import { X, Search, Check, PackagePlus, Loader2 } from 'lucide-react';
 import type { Patron, Produit } from '../lib/types';
 import { db } from '../lib/db';
 import { queueSyncItem } from '../lib/sync';
@@ -358,9 +358,13 @@ export const NouvelArrivageModal: React.FC<NouvelArrivageModalProps> = ({
                 type="button"
                 onClick={handleSaveAll}
                 disabled={isSaving || computedChanges.length === 0}
-                className="px-6 py-3 rounded-2xl bg-[#00B894] hover:bg-emerald-600 text-white font-black text-sm sm:text-base inline-flex items-center justify-center gap-2 shadow-lg disabled:opacity-50 transition cursor-pointer"
+                className="px-6 py-3 rounded-2xl bg-[#00B894] hover:bg-emerald-600 text-white font-black text-sm sm:text-base inline-flex items-center justify-center gap-2 shadow-lg disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
               >
-                <Check className="w-5 h-5 stroke-[3]" />
+                {isSaving ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Check className="w-5 h-5 stroke-[3]" />
+                )}
                 <span>
                   {isSaving
                     ? 'Enregistrement...'

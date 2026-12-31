@@ -2131,10 +2131,14 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
             <button
               type="submit"
               disabled={isAddingDepense}
-              className="w-full min-h-[64px] rounded-2xl bg-[#D63031] hover:bg-red-700 text-white font-black text-base sm:text-lg flex items-center justify-center gap-2 shadow-md transition active:scale-95"
+              className="w-full min-h-[64px] rounded-2xl bg-[#D63031] hover:bg-red-700 text-white font-black text-base sm:text-lg flex items-center justify-center gap-2 shadow-md transition active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <Plus className="w-6 h-6 stroke-[3]" />
-              <span>AJOUTER DÉPENSE</span>
+              {isAddingDepense ? (
+                <Loader2 className="w-6 h-6 animate-spin shrink-0" />
+              ) : (
+                <Plus className="w-6 h-6 stroke-[3] shrink-0" />
+              )}
+              <span>{isAddingDepense ? 'Enregistrement...' : 'AJOUTER DÉPENSE'}</span>
             </button>
 
             <button
@@ -2532,9 +2536,10 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
               <button
                 type="submit"
                 disabled={isAddingApport}
-                className="py-3 rounded-xl bg-[#00B894] text-white font-black shadow-md hover:bg-emerald-600 disabled:opacity-60"
+                className="py-3 rounded-xl bg-[#00B894] text-white font-black shadow-md hover:bg-emerald-600 disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
               >
-                {isAddingApport ? 'Ajout...' : 'Ajouter'}
+                {isAddingApport && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isAddingApport ? 'Ajout...' : 'Ajouter'}</span>
               </button>
             </div>
           </form>
@@ -2629,9 +2634,10 @@ export const MonArgentScreen: React.FC<MonArgentScreenProps> = ({
               <button
                 type="submit"
                 disabled={isAddingAchatMarchandise}
-                className="py-3 rounded-xl bg-[#0984E3] text-white font-black shadow-md hover:bg-[#0873c4] disabled:opacity-60"
+                className="py-3 rounded-xl bg-[#0984E3] text-white font-black shadow-md hover:bg-[#0873c4] disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
               >
-                {isAddingAchatMarchandise ? 'Enregistrement...' : 'Enregistrer'}
+                {isAddingAchatMarchandise && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isAddingAchatMarchandise ? 'Enregistrement...' : 'Enregistrer'}</span>
               </button>
             </div>
           </form>

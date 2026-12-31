@@ -21,6 +21,7 @@ import {
   Clock,
   ShieldCheck,
   Unlock,
+  Loader2,
 } from 'lucide-react';
 import type { Patron, Employe, Genre, EmployeRole } from '../lib/types';
 import { db } from '../lib/db';
@@ -98,6 +99,11 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
   const activeBoutiqueId = getActiveBoutiqueId(patron);
   const [photoUrl, setPhotoUrl] = useState<string | undefined>(undefined); // Photo optionnelle
   const [isLoading, setIsLoading] = useState(false);
+  const addEmpLockRef = useRef(false);
+  const [isSavingEditEmp, setIsSavingEditEmp] = useState(false);
+  const editEmpLockRef = useRef(false);
+  const [isDeletingEmp, setIsDeletingEmp] = useState(false);
+  const delEmpLockRef = useRef(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   // LOGIQUE DES EMPLOYÉS PARTAGÉS SUR TOUTES LES BOUTIQUES DU PATRON
@@ -265,26 +271,8 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
 
   const handleAddEmploye = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (addEmpLockRef.current || isLoading) return;
 
-    // RÈGLE STRICTE : Quota TOTAL VENDEURS PAR PATRON avec checkCanAddEmploye() (getLimites)
-    const checkResult = await checkCanAddEmploye(patron);
-    if (!checkResult.allowed) {
-      const msg = checkResult.message || getEmployeLimitMessage(currentPlan);
-      setFeedback(msg);
-      speakFrench(msg);
-      alert(msg);
-      if (onOpenSubscriptionModal) {
-        onOpenSubscriptionModal(
-          checkResult.plan === 'essai'
-            ? 'populaire'
-            : checkResult.plan === 'populaire'
-            ? 'populaire_avance'
-            : 'pro',
-          msg
-        );
-      }
-      return;
-    }
     if (!nom.trim()) {
       setFeedback("Indique le nom de l'employé(e).");
       return;
@@ -310,11 +298,33 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
       return;
     }
 
+    // Verrou synchrone AVANT tout appel async (checkCanAddEmploye + hashPin + Supabase)
+    addEmpLockRef.current = true;
     setIsLoading(true);
     setFeedback(null);
 
     const empId = 'emp-' + Date.now();
     try {
+      // RÈGLE STRICTE : Quota TOTAL VENDEURS PAR PATRON avec checkCanAddEmploye() (exécuté SOUS le verrou)
+      const checkResult = await checkCanAddEmploye(patron);
+      if (!checkResult.allowed) {
+        const msg = checkResult.message || getEmployeLimitMessage(currentPlan);
+        setFeedback(msg);
+        speakFrench(msg);
+        alert(msg);
+        if (onOpenSubscriptionModal) {
+          onOpenSubscriptionModal(
+            checkResult.plan === 'essai'
+              ? 'populaire'
+              : checkResult.plan === 'populaire'
+              ? 'populaire_avance'
+              : 'pro',
+            msg
+          );
+        }
+        return;
+      }
+
       // Sécurité : PIN hashé avec bcryptjs.hash(pin, 10)
       const pin_hash = await hashPin(pin);
 
@@ -438,6 +448,7 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
       console.error('Erreur employe:', err);
       setFeedback("Erreur lors de la création.");
     } finally {
+      addEmpLockRef.current = false;
       setIsLoading(false);
     }
   };
@@ -547,7 +558,9 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
 
   // Correction 1: Confirmation et suppression de l'employé
   const handleConfirmDelete = async () => {
-    if (!employeToDelete) return;
+    if (!employeToDelete || delEmpLockRef.current || isDeletingEmp) return;
+    delEmpLockRef.current = true;
+    setIsDeletingEmp(true);
     const emp = employeToDelete;
     try {
       if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -580,13 +593,18 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
     } catch (err) {
       console.error('Erreur suppression employe:', err);
       setFeedback("Erreur lors de la suppression de l'accès.");
+    } finally {
+      delEmpLockRef.current = false;
+      setIsDeletingEmp(false);
     }
   };
 
   // MODIF 6: Enregistrer la modification du nom d'un employé
   const handleSaveEditEmpName = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingEmp || !editEmpNom.trim()) return;
+    if (!editingEmp || !editEmpNom.trim() || editEmpLockRef.current || isSavingEditEmp) return;
+    editEmpLockRef.current = true;
+    setIsSavingEditEmp(true);
     const newNom = editEmpNom.trim();
     const newHeureNormale = normalizeHeureArriveeNormale(editEmpHeureNormale);
     const oldNom = editingEmp.nom;
@@ -646,6 +664,9 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
     } catch (err) {
       console.error('Erreur mise à jour nom employé:', err);
       setFeedback('Erreur lors de la mise à jour du nom.');
+    } finally {
+      editEmpLockRef.current = false;
+      setIsSavingEditEmp(false);
     }
   };
 
@@ -769,10 +790,12 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
 
               <button
                 type="button"
+                disabled={isDeletingEmp}
                 onClick={handleConfirmDelete}
-                className="btn min-h-[50px] p-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-black text-sm shadow-md"
+                className="btn min-h-[50px] p-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-black text-sm shadow-md inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Oui, Licencier
+                {isDeletingEmp && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isDeletingEmp ? 'Suppression...' : 'Oui, Licencier'}</span>
               </button>
             </div>
           </div>
@@ -1290,10 +1313,14 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
           <button
             type="submit"
             disabled={isLoading}
-            className="w-full min-h-[70px] rounded-2xl bg-[#6C5CE7] hover:bg-[#5b4bc4] active:scale-95 text-white font-black text-xl flex items-center justify-center gap-2 shadow-lg shadow-[#6C5CE7]/25 transition"
+            className="w-full min-h-[70px] rounded-2xl bg-[#6C5CE7] hover:bg-[#5b4bc4] active:scale-95 text-white font-black text-xl flex items-center justify-center gap-2 shadow-lg shadow-[#6C5CE7]/25 transition disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <Check className="w-7 h-7 stroke-[3]" />
-            <span>CRÉER L'ACCÈS EMPLOYÉ</span>
+            {isLoading ? (
+              <Loader2 className="w-7 h-7 animate-spin shrink-0" />
+            ) : (
+              <Check className="w-7 h-7 stroke-[3] shrink-0" />
+            )}
+            <span>{isLoading ? 'Création en cours...' : "CRÉER L'ACCÈS EMPLOYÉ"}</span>
           </button>
         </form>
       ) : (
@@ -1379,16 +1406,19 @@ export const EmployesScreen: React.FC<EmployesScreenProps> = ({
               <div className="flex items-center gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={isSavingEditEmp}
                   onClick={() => setEditingEmp(null)}
-                  className="flex-1 py-3 rounded-2xl border border-gray-300 font-bold text-gray-600 hover:bg-gray-50 transition"
+                  className="flex-1 py-3 rounded-2xl border border-gray-300 font-bold text-gray-600 hover:bg-gray-50 transition disabled:opacity-60"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black shadow-md transition"
+                  disabled={isSavingEditEmp}
+                  className="flex-1 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black shadow-md transition inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Enregistrer
+                  {isSavingEditEmp && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isSavingEditEmp ? 'Enregistrement...' : 'Enregistrer'}</span>
                 </button>
               </div>
             </form>

@@ -319,14 +319,22 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
 
       if (res.success) {
         showToast(
-          `Bonus +60 jours validé pour le parrain (${ref.parrain_nom || 'Parrain'}) ! (Filleul paye 11 mois / 12)`,
+          `Bonus +60 jours validé pour le parrain (${res.parrainNom || ref.parrain_nom || 'Parrain'}) ! (Filleul paye 11 mois / 12)`,
           'success'
         );
         await Promise.all([loadBoutiques(), loadReferrals()]);
+      } else if (res.pending) {
+        showToast(
+          `⏳ Récompense mise en attente pour ${res.parrainNom || ref.parrain_nom || 'le parrain'} (il doit passer en abonnement 1 AN).`,
+          'info'
+        );
+        await Promise.all([loadBoutiques(), loadReferrals()]);
       } else {
+        console.error('[SUPER ADMIN] Validation bonus refusée:', res);
         showToast(res.reason || 'Impossible de valider le bonus', 'error');
       }
     } catch (err: any) {
+      console.error('[SUPER ADMIN] Exception validation bonus:', err);
       showToast(err?.message || 'Erreur validation bonus', 'error');
     }
   };
@@ -971,13 +979,37 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         console.error('[SUPER ADMIN] ERREUR FETCH BOUTIQUES:', centralErr);
       }
 
-      // Charger également la table referrals pour synchroniser parrainages et bonus
+      // Charger également les tables referrals ET parrainage pour synchroniser parrainages et bonus
       let centralReferrals: any[] = [];
       try {
-        const { data: refData } = await supabase.from('referrals').select('*');
-        if (refData && Array.isArray(refData)) centralReferrals = refData;
+        const [{ data: refData }, { data: parrData }] = await Promise.all([
+          supabase.from('referrals').select('*'),
+          supabase.from('parrainage').select('*'),
+        ]);
+        const byFilleul = new Map<string, any>();
+        if (Array.isArray(refData)) {
+          for (const r of refData) {
+            if (r?.filleul_id) byFilleul.set(r.filleul_id, r);
+          }
+        }
+        if (Array.isArray(parrData)) {
+          for (const p of parrData) {
+            const fid = p?.filleul_id || p?.boutique_id;
+            if (!fid) continue;
+            if (!byFilleul.has(fid)) {
+              byFilleul.set(fid, {
+                parrain_id: p.parrain_id,
+                parrain_code: p.lien_code,
+                filleul_id: fid,
+                status: p.status === 'valide' || p.status === 'paid' ? 'paid' : p.status === 'en_attente_parrain' ? 'awaiting_parrain_annual' : 'pending',
+                reward_given: p.status === 'valide' || p.status === 'paid',
+              });
+            }
+          }
+        }
+        centralReferrals = Array.from(byFilleul.values());
       } catch (e) {
-        console.warn('[SUPER ADMIN] Note lecture referrals:', e);
+        console.warn('[SUPER ADMIN] Note lecture referrals/parrainage:', e);
       }
 
       const list: AdminBoutique[] = (centralData || []).map((row: any) => formatBoutiqueRow(row));
@@ -1291,7 +1323,7 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
       }
 
       // 3. UPDATE boutiques SET subscription_end_date, subscription_end, has_paid_annuel, plan, status, is_active, last_payment_amount, updated_at
-      await supabase
+      const { error: btqUpdErr } = await supabase
         .from('boutiques')
         .update({
           subscription_end_date: expiryDate,
@@ -1304,6 +1336,9 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
           updated_at: nowIso,
         })
         .eq('id', boutique.id);
+      if (btqUpdErr) {
+        console.error('[SUPER ADMIN] ERREUR UPDATE boutiques:', boutique.id, btqUpdErr);
+      }
 
       try {
         await supabase
@@ -1314,22 +1349,20 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
           .eq('id', boutique.id);
       } catch (e) {}
 
-      await supabase
+      const { error: patUpdErr } = await supabase
         .from('patrons')
         .update({
-          plan: planCode,
-          forfait: planCode,
           subscription_status: targetStatus,
           subscription_end_date: expiryDate,
-          subscription_end: expiryDate,
           abonnement_expire: expiryDate,
-          fin_abonnement: expiryDate,
-          statut: 'ACTIF',
-          prix: amount,
+          abonnement_expire_le: expiryDate,
+          ...(isAnnuel ? { has_paid_annuel: true } : {}),
           is_active: true,
-          last_payment_amount: amount,
-        } as any)
+        })
         .eq('id', boutique.id);
+      if (patUpdErr) {
+        console.error('[SUPER ADMIN] ERREUR UPDATE patrons:', boutique.id, patUpdErr);
+      }
 
       // 4. Mettre à jour immédiatement le state local React
       setBoutiques((prev) =>
@@ -1362,7 +1395,9 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
             ? {
                 success: Boolean(apiReferralRes?.success),
                 pending: Boolean(apiReferralRes?.pending),
+                alreadyRewarded: Boolean(apiReferralRes?.already_rewarded),
                 parrainNom: apiReferralRes?.parrain_nom,
+                reason: apiReferralRes?.reason || apiReferralRes?.error,
               }
             : await checkAndGiveReferralBonus({
                 ...boutique,
@@ -1370,6 +1405,12 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
                 last_payment_amount: amount,
                 duration_days: durationDays,
               });
+
+          console.log('[SUPER ADMIN] Résultat parrainage (filleul):', {
+            boutiqueId: boutique.id,
+            apiHandledReferral,
+            bonusRes,
+          });
 
           if (bonusRes.success && bonusRes.parrainNom) {
             setTimeout(() => {
@@ -1382,17 +1423,32 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
             setTimeout(() => {
               showToast(
                 `⏳ Récompense Ambassadeur mise en attente pour ${bonusRes.parrainNom || 'le parrain'} (pas encore en abonnement 1 AN).`,
-                'success'
+                'info'
+              );
+            }, 1200);
+          } else if (!bonusRes.alreadyRewarded && boutique.referred_by && bonusRes.reason) {
+            setTimeout(() => {
+              showToast(
+                `⚠️ Parrainage non déclenché : ${bonusRes.reason}`,
+                'error'
               );
             }, 1200);
           }
 
           const unlockRes = apiHandledReferral
             ? {
+                success: Boolean(apiUnlockedRes?.success),
                 unlockedCount: Number(apiUnlockedRes?.unlocked_count) || 0,
                 totalBonusDays: Number(apiUnlockedRes?.total_bonus_days) || 0,
+                reason: apiUnlockedRes?.reason,
               }
             : await unlockPendingReferralBonuses(boutique.id);
+
+          console.log('[SUPER ADMIN] Résultat déblocage en attente (parrain):', {
+            parrainId: boutique.id,
+            apiHandledReferral,
+            unlockRes,
+          });
 
           if (unlockRes.unlockedCount > 0) {
             setTimeout(() => {
@@ -1401,13 +1457,21 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
                 'success'
               );
             }, 1800);
+          } else if (!unlockRes.success && unlockRes.reason && !unlockRes.reason.toLowerCase().includes('non abonné')) {
+            setTimeout(() => {
+              showToast(
+                `⚠️ Déblocage récompenses en attente : ${unlockRes.reason}`,
+                'error'
+              );
+            }, 1800);
           }
-        } catch (bonusErr) {
-          console.warn('[SUPER ADMIN] Erreur bonus ambassadeur:', bonusErr);
+        } catch (bonusErr: any) {
+          console.error('[SUPER ADMIN] Erreur bonus ambassadeur:', bonusErr);
+          showToast(`⚠️ Erreur parrainage : ${bonusErr?.message || 'inconnue'}`, 'error');
         }
       }
 
-      await loadBoutiques();
+      await Promise.all([loadBoutiques(), loadReferrals()]);
     } catch (err: any) {
       console.error('[SUPER ADMIN] Erreur activation:', err);
       showToast("Erreur lors de l'activation", 'error');
@@ -1537,22 +1601,24 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
           .eq('id', boutique.id);
       } catch (errB) {}
 
-      // 2. Update Supabase table patrons
+      // 2. Update Supabase table patrons (colonnes réelles de production uniquement)
       try {
-        await supabase
+        const { error: patProlErr } = await supabase
           .from('patrons')
           .update({
-            fin_abonnement: nouvelleDateIso,
             subscription_end_date: nouvelleDateIso,
             abonnement_expire: nouvelleDateIso,
-            statut: 'ACTIF',
+            abonnement_expire_le: nouvelleDateIso,
             is_active: true,
-            plan: preservedPlan,
-            forfait: preservedPlan,
             subscription_status: preservedStatus,
-          } as any)
+          })
           .eq('id', boutique.id);
-      } catch (errP) {}
+        if (patProlErr) {
+          console.error('[SUPER ADMIN] ERREUR UPDATE patrons prolongation:', boutique.id, patProlErr);
+        }
+      } catch (errP) {
+        console.error('[SUPER ADMIN] Exception UPDATE patrons prolongation:', boutique.id, errP);
+      }
 
       // 4. Update Backend API
       try {
@@ -3014,10 +3080,23 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
                                     <Check className="w-3.5 h-3.5 stroke-[3] text-emerald-600" />
                                     <span>Payé 1 AN ✅</span>
                                   </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-black uppercase">
+                                ) : r.status === 'awaiting_parrain_annual' ? (
+                                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-400 text-xs font-black uppercase">
                                     <Clock className="w-3.5 h-3.5 text-amber-700" />
-                                    <span>En attente (Essai)</span>
+                                    <span>Payé 1 AN (En attente du parrain ⏳)</span>
+                                  </span>
+                                ) : (r.filleul_plan || '').toLowerCase().includes('6mois') ? (
+                                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-purple-100 text-purple-800 text-xs font-black uppercase">
+                                    <span>Payé 6 mois (non éligible)</span>
+                                  </span>
+                                ) : (r.filleul_plan || '').toLowerCase().includes('mensuel') || (r.filleul_plan || '').toLowerCase().includes('30j') || (r.filleul_plan || '').toLowerCase().includes('prolonge') ? (
+                                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-black uppercase">
+                                    <span>Payé 30j (non éligible)</span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-black uppercase">
+                                    <Clock className="w-3.5 h-3.5 text-slate-500" />
+                                    <span>Essai</span>
                                   </span>
                                 )}
                               </td>

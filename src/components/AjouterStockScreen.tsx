@@ -15,6 +15,7 @@ import {
   SlidersHorizontal,
   Calculator,
   Archive,
+  Loader2,
 } from 'lucide-react';
 import type { Patron, Produit } from '../lib/types';
 import { db } from '../lib/db';
@@ -237,77 +238,78 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
       return;
     }
 
-    // GARDE-FOU STRICT : Quota TOTAL PAR PATRON avec checkCanAddProduct() (getLimites)
-    const quotaCheck = await checkCanAddProduct(patron);
-    if (!quotaCheck.allowed) {
-      const msg = quotaCheck.message || `Limite de ${quotaCheck.maxLimit} articles atteinte pour votre compte.`;
-      setFeedback(msg);
-      speakFrench(msg);
-      alert(msg);
-      if (onOpenSubscriptionModal) {
-        onOpenSubscriptionModal(
-          quotaCheck.plan === 'essai'
-            ? 'populaire'
-            : quotaCheck.plan === 'populaire'
-            ? 'populaire_avance'
-            : 'pro',
-          msg
-        );
-      }
-      return;
-    }
-
-    const userPlan = normalizePlanForCompression(patron.subscription_status);
-    const mainStoreId = getMainStoreId(patron);
-
+    // Verrou synchrone AVANT tout appel async (empêche tout double clic et le contournement 8/7)
     saveLockRef.current = true;
     setIsLoading(true);
     setFeedback(null);
 
+    const userPlan = normalizePlanForCompression(patron.subscription_status);
+    const mainStoreId = getMainStoreId(patron);
+
     const prodId = 'prod-' + Date.now();
     let finalPhotoUrl = photoUrl;
 
-    // D'ABORD uploader le vrai fichier vers le bucket 'efa-photos'
-    if (photoUrl) {
-      try {
-        const uploaded = await uploadProductImage(photoUrl, patron.id, prodId, userPlan);
-        if (uploaded) finalPhotoUrl = uploaded;
-      } catch (uploadErr) {
-        console.warn('[AjouterStock] Note upload image, fallback photo locale:', uploadErr);
-      }
-    }
-
-    const parsedQte = parseDecimalInput(stockQte);
-    const numQte = isNaN(parsedQte) ? 1 : round2(Math.max(0, parsedQte));
-    const parsedSeuilGros = seuilGros.trim() ? parseDecimalInput(seuilGros) : NaN;
-    const parsedPrixGros = prixGros.trim() ? parseDecimalInput(prixGros) : NaN;
-    const validWholesale = !isNaN(parsedSeuilGros) && parsedSeuilGros > 0 && !isNaN(parsedPrixGros) && parsedPrixGros > 0;
-    const prix075Val = normalizeOptionalPositivePrice(prix075);
-    const prix05Val = normalizeOptionalPositivePrice(prix05);
-    const prix025Val = normalizeOptionalPositivePrice(prix025);
-
-    const newProduit: Produit = {
-      id: prodId,
-      boutique_id: patron.id,
-      patron_id: mainStoreId || patron.id,
-      nom: nom.trim(),
-      categorie: categorie.trim(),
-      code_barre: normalizeBarcode(codeBarre) || null,
-      photo_url: finalPhotoUrl,
-      prix_achat: numAchat,
-      prix_vente: numVente,
-      stock_qte: numQte,
-      seuil_alerte: seuilAlerte,
-      seuil_gros: validWholesale ? round2(parsedSeuilGros) : null,
-      prix_gros: validWholesale ? round2(parsedPrixGros) : null,
-      prix_075: prix075Val,
-      prix_05: prix05Val,
-      prix_025: prix025Val,
-      en_magasin: enMagasin,
-      created_at: new Date().toISOString(),
-    };
-
     try {
+      // GARDE-FOU STRICT : Quota TOTAL PAR PATRON avec checkCanAddProduct() (exécuté SOUS le verrou, AVANT upload)
+      const quotaCheck = await checkCanAddProduct(patron);
+      if (!quotaCheck.allowed) {
+        const msg = quotaCheck.message || `Limite de ${quotaCheck.maxLimit} articles atteinte pour votre compte.`;
+        setFeedback(msg);
+        speakFrench(msg);
+        alert(msg);
+        if (onOpenSubscriptionModal) {
+          onOpenSubscriptionModal(
+            quotaCheck.plan === 'essai'
+              ? 'populaire'
+              : quotaCheck.plan === 'populaire'
+              ? 'populaire_avance'
+              : 'pro',
+            msg
+          );
+        }
+        return;
+      }
+
+      // D'ABORD uploader le vrai fichier vers le bucket 'efa-photos'
+      if (photoUrl) {
+        try {
+          const uploaded = await uploadProductImage(photoUrl, patron.id, prodId, userPlan);
+          if (uploaded) finalPhotoUrl = uploaded;
+        } catch (uploadErr) {
+          console.warn('[AjouterStock] Note upload image, fallback photo locale:', uploadErr);
+        }
+      }
+
+      const parsedQte = parseDecimalInput(stockQte);
+      const numQte = isNaN(parsedQte) ? 1 : round2(Math.max(0, parsedQte));
+      const parsedSeuilGros = seuilGros.trim() ? parseDecimalInput(seuilGros) : NaN;
+      const parsedPrixGros = prixGros.trim() ? parseDecimalInput(prixGros) : NaN;
+      const validWholesale = !isNaN(parsedSeuilGros) && parsedSeuilGros > 0 && !isNaN(parsedPrixGros) && parsedPrixGros > 0;
+      const prix075Val = normalizeOptionalPositivePrice(prix075);
+      const prix05Val = normalizeOptionalPositivePrice(prix05);
+      const prix025Val = normalizeOptionalPositivePrice(prix025);
+
+      const newProduit: Produit = {
+        id: prodId,
+        boutique_id: patron.id,
+        patron_id: mainStoreId || patron.id,
+        nom: nom.trim(),
+        categorie: categorie.trim(),
+        code_barre: normalizeBarcode(codeBarre) || null,
+        photo_url: finalPhotoUrl,
+        prix_achat: numAchat,
+        prix_vente: numVente,
+        stock_qte: numQte,
+        seuil_alerte: seuilAlerte,
+        seuil_gros: validWholesale ? round2(parsedSeuilGros) : null,
+        prix_gros: validWholesale ? round2(parsedPrixGros) : null,
+        prix_075: prix075Val,
+        prix_05: prix05Val,
+        prix_025: prix025Val,
+        en_magasin: enMagasin,
+        created_at: new Date().toISOString(),
+      };
+
       // 1. Vérifier que patron_id existe dans `patrons` (sinon utilise patron actuel) + upsert `produits` & `aconta_produits`
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         const { error: insertErr, resolvedPatronId } = await upsertProduitSafely(
@@ -752,7 +754,7 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
           <button
             type="submit"
             disabled={isLoading || isLimitReached}
-            className={`w-full min-h-[72px] py-4 px-5 rounded-2xl font-black text-lg sm:text-xl flex items-center justify-center gap-2.5 shadow-xl transition border-2 cursor-pointer ${
+            className={`w-full min-h-[72px] py-4 px-5 rounded-2xl font-black text-lg sm:text-xl flex items-center justify-center gap-2.5 shadow-xl transition border-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
               isLimitReached
                 ? 'bg-gray-200 border-gray-300 text-gray-400 cursor-not-allowed opacity-80'
                 : 'bg-[#E17055] hover:bg-orange-600 active:scale-95 text-white shadow-orange-500/25 border-orange-500'
@@ -765,8 +767,12 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
               </>
             ) : (
               <>
-                <Plus className="w-7 h-7 stroke-[3]" />
-                <span>{isLoading ? 'ENREGISTREMENT...' : 'ENREGISTRER'}</span>
+                {isLoading ? (
+                  <Loader2 className="w-7 h-7 animate-spin shrink-0" />
+                ) : (
+                  <Plus className="w-7 h-7 stroke-[3] shrink-0" />
+                )}
+                <span>{isLoading ? 'Enregistrement...' : 'ENREGISTRER'}</span>
               </>
             )}
           </button>
@@ -775,14 +781,18 @@ export const AjouterStockScreen: React.FC<AjouterStockScreenProps> = ({
             type="button"
             disabled={isLoading || isLimitReached}
             onClick={() => saveProduct(true)}
-            className={`w-full min-h-[72px] py-4 px-5 rounded-2xl font-black text-lg flex items-center justify-center gap-2.5 shadow-lg transition border-2 cursor-pointer ${
+            className={`w-full min-h-[72px] py-4 px-5 rounded-2xl font-black text-lg flex items-center justify-center gap-2.5 shadow-lg transition border-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
               isLimitReached
                 ? 'bg-gray-200 border-gray-300 text-gray-400 cursor-not-allowed opacity-80'
                 : 'bg-gray-600 hover:bg-gray-700 active:scale-95 text-white border-gray-500'
             }`}
           >
-            <Archive className="w-6 h-6 shrink-0" />
-            <span>Mettre en magasin</span>
+            {isLoading ? (
+              <Loader2 className="w-6 h-6 animate-spin shrink-0" />
+            ) : (
+              <Archive className="w-6 h-6 shrink-0" />
+            )}
+            <span>{isLoading ? 'Enregistrement...' : 'Mettre en magasin'}</span>
           </button>
         </div>
       </form>

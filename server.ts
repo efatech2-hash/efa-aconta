@@ -293,7 +293,7 @@ async function getPatronSubscription(patronId: string) {
     const [{ data: patron }, { data: boutique }] = await Promise.all([
       supabase
         .from('patrons')
-        .select('subscription_status, current_plan, plan, forfait, subscription_end_date, trial_end_date, fin_abonnement')
+        .select('subscription_status, subscription_end_date, abonnement_expire, abonnement_expire_le, trial_end_date')
         .eq('id', patronId)
         .maybeSingle(),
       supabase
@@ -305,13 +305,14 @@ async function getPatronSubscription(patronId: string) {
 
     if (patron || boutique) {
       let plan = normalizeBackendPlan(
-        boutique?.plan || patron?.plan || patron?.forfait || patron?.current_plan || patron?.subscription_status
+        boutique?.plan || patron?.subscription_status
       );
       const endDate =
         boutique?.subscription_end_date ||
         boutique?.subscription_end ||
         patron?.subscription_end_date ||
-        patron?.fin_abonnement ||
+        patron?.abonnement_expire ||
+        patron?.abonnement_expire_le ||
         patron?.trial_end_date;
       if (endDate && new Date(endDate) < new Date() && plan !== 'free') {
         plan = 'expired';
@@ -1450,7 +1451,7 @@ app.post('/api/admin/boutiques/activate', requireAdminAuth, async (req: Request,
     } catch (e) {}
 
     try {
-      await supabase
+      const { error: btqUpdErr } = await supabase
         .from('boutiques')
         .update({
           subscription_end_date: expiryDate,
@@ -1463,7 +1464,12 @@ app.post('/api/admin/boutiques/activate', requireAdminAuth, async (req: Request,
           updated_at: new Date().toISOString(),
         })
         .eq('id', boutique_id);
-    } catch (e) {}
+      if (btqUpdErr) {
+        console.error('[Backend] ERREUR UPDATE boutiques:', boutique_id, btqUpdErr);
+      }
+    } catch (e) {
+      console.error('[Backend] Exception UPDATE boutiques:', boutique_id, e);
+    }
 
     try {
       await supabase
@@ -1475,23 +1481,23 @@ app.post('/api/admin/boutiques/activate', requireAdminAuth, async (req: Request,
     } catch (e) {}
 
     try {
-      await supabase
+      const { error: patUpdErr } = await supabase
         .from('patrons')
         .update({
-          plan,
-          forfait: plan,
           subscription_status: targetStatus,
           subscription_end_date: expiryDate,
-          subscription_end: expiryDate,
-          fin_abonnement: expiryDate,
           abonnement_expire: expiryDate,
-          statut: 'ACTIF',
-          prix: amount,
+          abonnement_expire_le: expiryDate,
+          ...(isAnnuel ? { has_paid_annuel: true } : {}),
           is_active: true,
-          last_payment_amount: amount,
         })
         .eq('id', boutique_id);
-    } catch (e) {}
+      if (patUpdErr) {
+        console.error('[Backend] ERREUR UPDATE patrons:', boutique_id, patUpdErr);
+      }
+    } catch (e) {
+      console.error('[Backend] Exception UPDATE patrons:', boutique_id, e);
+    }
 
     try {
       await supabase.from('historique_actions').insert({
@@ -1514,13 +1520,18 @@ app.post('/api/admin/boutiques/activate', requireAdminAuth, async (req: Request,
         const { data: refData, error: refErr } = await supabase.rpc('reward_referral_bonus', {
           target_filleul_id: boutique_id,
         });
+        console.log('[Backend] RPC reward_referral_bonus retour complet:', {
+          target_filleul_id: boutique_id,
+          data: refData,
+          error: refErr,
+        });
         if (refErr) {
-          console.warn('[Backend] Erreur RPC reward_referral_bonus:', refErr.message);
+          console.error('[Backend] Erreur RPC reward_referral_bonus:', refErr);
         } else {
           referralResult = typeof refData === 'string' ? JSON.parse(refData) : refData;
         }
       } catch (refEx) {
-        console.warn('[Backend] Exception RPC reward_referral_bonus:', refEx);
+        console.error('[Backend] Exception RPC reward_referral_bonus:', refEx);
       }
 
       // Option A : Si ce compte est un parrain qui vient de passer en 1 AN payé, débloquer ses filleuls en attente
@@ -1528,13 +1539,18 @@ app.post('/api/admin/boutiques/activate', requireAdminAuth, async (req: Request,
         const { data: unlockData, error: unlockErr } = await supabase.rpc('unlock_pending_referral_bonuses', {
           p_parrain_id: boutique_id,
         });
+        console.log('[Backend] RPC unlock_pending_referral_bonuses retour complet:', {
+          p_parrain_id: boutique_id,
+          data: unlockData,
+          error: unlockErr,
+        });
         if (unlockErr) {
-          console.warn('[Backend] Erreur RPC unlock_pending_referral_bonuses:', unlockErr.message);
+          console.error('[Backend] Erreur RPC unlock_pending_referral_bonuses:', unlockErr);
         } else {
           unlockedPendingResult = typeof unlockData === 'string' ? JSON.parse(unlockData) : unlockData;
         }
       } catch (unlockEx) {
-        console.warn('[Backend] Exception RPC unlock_pending_referral_bonuses:', unlockEx);
+        console.error('[Backend] Exception RPC unlock_pending_referral_bonuses:', unlockEx);
       }
     }
 
@@ -1664,16 +1680,16 @@ app.post('/api/admin/boutiques/prolong', requireAdminAuth, async (req: Request, 
     } catch {}
 
     try {
-      await supabase.from('patrons').update({
-        fin_abonnement: newEnd,
-        statut: 'ACTIF',
-        plan: preservedPlan,
-        forfait: preservedPlan,
+      const { error: patProlErr } = await supabase.from('patrons').update({
         subscription_status: preservedStatus,
         subscription_end_date: newEnd,
         abonnement_expire: newEnd,
+        abonnement_expire_le: newEnd,
         is_active: true,
       }).eq('id', boutique_id);
+      if (patProlErr) {
+        console.error('[Backend] ERREUR UPDATE patrons prolongation:', boutique_id, patProlErr);
+      }
     } catch {}
 
     return res.json({ success: true, subscription_end: newEnd });

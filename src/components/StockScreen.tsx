@@ -25,6 +25,7 @@ import {
   Archive,
   Search,
   ScanBarcode,
+  Loader2,
 } from 'lucide-react';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { findProductByBarcode, normalizeBarcode, useHardwareBarcodeScanner } from '../lib/barcode';
@@ -293,6 +294,8 @@ export const StockScreen: React.FC<StockScreenProps> = ({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const saveLockRef = useRef(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const deleteLockRef = useRef(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [visibleNormalCount, setVisibleNormalCount] = useState<number>(STOCK_PAGE_SIZE);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
@@ -820,7 +823,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
 
   // Confirmer suppression de l'article (Bouton Supprimer rouge outline)
   const handleConfirmDelete = async () => {
-    if (!productToDelete) return;
+    if (!productToDelete || deleteLockRef.current || isDeleting) return;
+    deleteLockRef.current = true;
+    setIsDeleting(true);
     try {
       // 1. Suppression préalable de l'image dans Supabase Storage 'efa-photos' puis DB
       await deleteProductWithStorageCleanup({
@@ -840,6 +845,9 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     } catch (err) {
       console.error('Erreur suppression produit:', err);
       alert('Erreur lors de la suppression.');
+    } finally {
+      deleteLockRef.current = false;
+      setIsDeleting(false);
     }
   };
 
@@ -852,16 +860,6 @@ export const StockScreen: React.FC<StockScreenProps> = ({
     }
     if (!newCategorie.trim()) {
       alert('La catégorie est obligatoire (Ex : Boisson, Vêtement, Cosmétique...).');
-      return;
-    }
-
-    // 1. Quota check STRICT TOTAL PAR PATRON avec checkCanAddProduct() (getLimites)
-    const quotaCheck = await checkCanAddProduct(patron);
-    if (!quotaCheck.allowed) {
-      alert(quotaCheck.message || `Limite de ${quotaCheck.maxLimit} articles atteinte pour votre compte.`);
-      if (onOpenSubscriptionModal) {
-        onOpenSubscriptionModal(quotaCheck.plan === 'essai' ? 'populaire' : 'pro', quotaCheck.message);
-      }
       return;
     }
 
@@ -885,9 +883,19 @@ export const StockScreen: React.FC<StockScreenProps> = ({
       return;
     }
 
+    // Verrou synchrone AVANT tout appel async (empêche tout double clic et le contournement 8/7)
     saveLockRef.current = true;
     setIsSaving(true);
     try {
+      // 1. Quota check STRICT TOTAL PAR PATRON avec checkCanAddProduct() (getLimites)
+      const quotaCheck = await checkCanAddProduct(patron);
+      if (!quotaCheck.allowed) {
+        alert(quotaCheck.message || `Limite de ${quotaCheck.maxLimit} articles atteinte pour votre compte.`);
+        if (onOpenSubscriptionModal) {
+          onOpenSubscriptionModal(quotaCheck.plan === 'essai' ? 'populaire' : 'pro', quotaCheck.message);
+        }
+        return;
+      }
       const prodId = 'prod-' + Date.now();
       let finalPhoto = newPhotoUrl || '';
 
@@ -1594,10 +1602,14 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                   <button
                     type="submit"
                     disabled={isSaving}
-                    className="btn min-h-[54px] px-4 py-3 rounded-2xl bg-[#0984E3] hover:bg-blue-600 active:scale-95 text-white font-black text-base inline-flex items-center justify-center gap-2 shadow-lg shadow-blue-500/25 transition cursor-pointer"
+                    className="btn min-h-[54px] px-4 py-3 rounded-2xl bg-[#0984E3] hover:bg-blue-600 active:scale-95 text-white font-black text-base inline-flex items-center justify-center gap-2 shadow-lg shadow-blue-500/25 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    <Check className="w-5 h-5 stroke-[3]" />
-                    <span>{isSaving ? 'ENREGISTREMENT...' : 'ENREGISTRER'}</span>
+                    {isSaving ? (
+                      <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                    ) : (
+                      <Check className="w-5 h-5 stroke-[3] shrink-0" />
+                    )}
+                    <span>{isSaving ? 'Enregistrement...' : 'ENREGISTRER'}</span>
                   </button>
 
                   {/* 2. Bouton gris : Rester en magasin / Remettre en magasin */}
@@ -1605,11 +1617,17 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                     type="button"
                     disabled={isSaving}
                     onClick={() => saveEditProduct(true)}
-                    className="btn min-h-[54px] px-4 py-3 rounded-2xl bg-gray-600 hover:bg-gray-700 active:scale-95 text-white font-black text-sm sm:text-base inline-flex items-center justify-center gap-2 shadow-md transition cursor-pointer"
+                    className="btn min-h-[54px] px-4 py-3 rounded-2xl bg-gray-600 hover:bg-gray-700 active:scale-95 text-white font-black text-sm sm:text-base inline-flex items-center justify-center gap-2 shadow-md transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    <Archive className="w-5 h-5 shrink-0" />
+                    {isSaving ? (
+                      <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                    ) : (
+                      <Archive className="w-5 h-5 shrink-0" />
+                    )}
                     <span>
-                      {isProductEnMagasin(editingProduct)
+                      {isSaving
+                        ? 'Enregistrement...'
+                        : isProductEnMagasin(editingProduct)
                         ? 'Rester en magasin'
                         : 'Remettre en magasin'}
                     </span>
@@ -1650,18 +1668,21 @@ export const StockScreen: React.FC<StockScreenProps> = ({
             <div className="grid grid-cols-2 gap-3 pt-2">
               <button
                 type="button"
+                disabled={isDeleting}
                 onClick={() => setProductToDelete(null)}
-                className="btn min-h-[50px] p-3 rounded-2xl bg-gray-200 hover:bg-gray-300 text-gray-800 font-black text-sm"
+                className="btn min-h-[50px] p-3 rounded-2xl bg-gray-200 hover:bg-gray-300 text-gray-800 font-black text-sm disabled:opacity-60"
               >
                 Annuler
               </button>
 
               <button
                 type="button"
+                disabled={isDeleting}
                 onClick={handleConfirmDelete}
-                className="btn min-h-[50px] p-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-black text-sm shadow-md"
+                className="btn min-h-[50px] p-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-black text-sm shadow-md inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Oui, Supprimer
+                {isDeleting && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isDeleting ? 'Suppression...' : 'Oui, Supprimer'}</span>
               </button>
             </div>
           </div>
@@ -1689,7 +1710,7 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 type="button"
                 disabled={isSaving}
                 onClick={() => setProductToPutInBoutique(null)}
-                className="btn min-h-[50px] p-3 rounded-2xl bg-gray-200 hover:bg-gray-300 text-gray-800 font-black text-sm cursor-pointer"
+                className="btn min-h-[50px] p-3 rounded-2xl bg-gray-200 hover:bg-gray-300 text-gray-800 font-black text-sm cursor-pointer disabled:opacity-60"
               >
                 Annuler
               </button>
@@ -1698,9 +1719,10 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 type="button"
                 disabled={isSaving}
                 onClick={handleConfirmPutInBoutique}
-                className="btn min-h-[50px] p-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm shadow-md cursor-pointer"
+                className="btn min-h-[50px] p-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm shadow-md cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {isSaving ? '...' : 'Oui, mettre'}
+                {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isSaving ? 'Enregistrement...' : 'Oui, mettre'}</span>
               </button>
             </div>
           </div>
@@ -1917,19 +1939,27 @@ export const StockScreen: React.FC<StockScreenProps> = ({
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="btn w-full min-h-[56px] px-4 py-3 rounded-2xl bg-[#00B894] hover:bg-emerald-600 active:scale-95 text-white font-black text-base sm:text-lg inline-flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition cursor-pointer"
+                  className="btn w-full min-h-[56px] px-4 py-3 rounded-2xl bg-[#00B894] hover:bg-emerald-600 active:scale-95 text-white font-black text-base sm:text-lg inline-flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <Plus className="w-5 h-5 stroke-[3]" />
-                  <span>{isSaving ? 'ENREGISTREMENT...' : 'ENREGISTRER'}</span>
+                  {isSaving ? (
+                    <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                  ) : (
+                    <Plus className="w-5 h-5 stroke-[3] shrink-0" />
+                  )}
+                  <span>{isSaving ? 'Enregistrement...' : 'ENREGISTRER'}</span>
                 </button>
                 <button
                   type="button"
                   disabled={isSaving}
                   onClick={() => saveNewProduct(true)}
-                  className="btn w-full min-h-[56px] px-4 py-3 rounded-2xl bg-gray-600 hover:bg-gray-700 active:scale-95 text-white font-black text-base inline-flex items-center justify-center gap-2 shadow-md transition cursor-pointer"
+                  className="btn w-full min-h-[56px] px-4 py-3 rounded-2xl bg-gray-600 hover:bg-gray-700 active:scale-95 text-white font-black text-base inline-flex items-center justify-center gap-2 shadow-md transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <Archive className="w-5 h-5 shrink-0" />
-                  <span>Mettre en magasin</span>
+                  {isSaving ? (
+                    <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                  ) : (
+                    <Archive className="w-5 h-5 shrink-0" />
+                  )}
+                  <span>{isSaving ? 'Enregistrement...' : 'Mettre en magasin'}</span>
                 </button>
               </div>
             </form>

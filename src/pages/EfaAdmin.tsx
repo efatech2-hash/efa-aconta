@@ -19,19 +19,17 @@ async function activatePlanHelper(
   const paymentId = 'pay_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 6);
   const subId = 'sub_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 6);
 
-  await supabase.from('patrons').update({
-    plan: opts.plan,
-    forfait: opts.plan,
+  const { error: patUpdErr } = await supabase.from('patrons').update({
     is_active: true,
-    prix: opts.amount,
-    last_payment_amount: opts.amount,
-    fin_abonnement: fin,
-    subscription_end: fin,
     subscription_end_date: fin,
     abonnement_expire: fin,
-    statut: 'ACTIF',
+    abonnement_expire_le: fin,
+    ...(opts.isAnnuel ? { has_paid_annuel: true } : {}),
     subscription_status: opts.subscriptionStatus,
-  } as any).eq('id', patronId);
+  }).eq('id', patronId);
+  if (patUpdErr) {
+    console.error('[EfaAdmin] ERREUR UPDATE patrons:', patronId, patUpdErr);
+  }
 
   try {
     await supabase.from('payments').insert({
@@ -61,7 +59,7 @@ async function activatePlanHelper(
     });
   } catch {}
 
-  await supabase.from('boutiques').update({
+  const { error: btqUpdErr } = await supabase.from('boutiques').update({
     plan: opts.plan,
     subscription_end: fin,
     subscription_end_date: fin,
@@ -71,19 +69,28 @@ async function activatePlanHelper(
     last_payment_amount: opts.amount,
     updated_at: nowIso,
   }).eq('id', patronId);
+  if (btqUpdErr) {
+    console.error('[EfaAdmin] ERREUR UPDATE boutiques:', patronId, btqUpdErr);
+  }
 
   if (opts.isAnnuel && !patronId.startsWith('btq_sub_')) {
     try {
-      await checkAndGiveReferralBonus({
+      const refRes = await checkAndGiveReferralBonus({
         id: patronId,
         plan: opts.plan,
         last_payment_amount: opts.amount,
         duration_days: opts.durationDays,
       });
-    } catch {}
+      console.log('[EfaAdmin] Retour checkAndGiveReferralBonus:', patronId, refRes);
+    } catch (refErr) {
+      console.error('[EfaAdmin] Exception checkAndGiveReferralBonus:', patronId, refErr);
+    }
     try {
-      await unlockPendingReferralBonuses(patronId);
-    } catch {}
+      const unlockRes = await unlockPendingReferralBonuses(patronId);
+      console.log('[EfaAdmin] Retour unlockPendingReferralBonuses:', patronId, unlockRes);
+    } catch (unlockErr) {
+      console.error('[EfaAdmin] Exception unlockPendingReferralBonuses:', patronId, unlockErr);
+    }
   }
 
   return { plan: opts.plan, fin };
@@ -96,29 +103,33 @@ export async function prolongerAbonnement(patronId: string, daysToAdd: number = 
   let existingAmt = 0;
 
   try {
-    const { data } = await supabase
-      .from('patrons')
-      .select('fin_abonnement, subscription_end_date, plan, forfait, last_payment_amount')
+    const { data: btqData } = await supabase
+      .from('boutiques')
+      .select('plan, last_payment_amount, subscription_end_date, subscription_end')
       .eq('id', patronId)
       .maybeSingle();
-    const rawEnd = data?.fin_abonnement || data?.subscription_end_date;
-    if (rawEnd) {
-      const d = new Date(rawEnd);
+    const rawBtqEnd = btqData?.subscription_end_date || btqData?.subscription_end;
+    if (rawBtqEnd) {
+      const d = new Date(rawBtqEnd);
       if (!isNaN(d.getTime())) ancienneDateFin = d;
     }
-    existingRawPlan = ((data as any)?.plan || (data as any)?.forfait || '').toLowerCase().trim();
-    existingAmt = Number((data as any)?.last_payment_amount) || 0;
+    existingRawPlan = (btqData?.plan || '').toLowerCase().trim();
+    existingAmt = Number(btqData?.last_payment_amount) || 0;
   } catch {}
 
   try {
+    const { data } = await supabase
+      .from('patrons')
+      .select('subscription_end_date, abonnement_expire, abonnement_expire_le, subscription_status')
+      .eq('id', patronId)
+      .maybeSingle();
+    const rawEnd = data?.subscription_end_date || data?.abonnement_expire || data?.abonnement_expire_le;
+    if (rawEnd) {
+      const d = new Date(rawEnd);
+      if (!isNaN(d.getTime()) && d > ancienneDateFin) ancienneDateFin = d;
+    }
     if (!existingRawPlan) {
-      const { data: btqData } = await supabase
-        .from('boutiques')
-        .select('plan, last_payment_amount')
-        .eq('id', patronId)
-        .maybeSingle();
-      existingRawPlan = (btqData?.plan || '').toLowerCase().trim();
-      if (!existingAmt) existingAmt = Number(btqData?.last_payment_amount) || 0;
+      existingRawPlan = (data?.subscription_status || '').toLowerCase().trim();
     }
   } catch {}
 
@@ -141,16 +152,16 @@ export async function prolongerAbonnement(patronId: string, daysToAdd: number = 
   const nouvelleDate = new Date(baseDate.getTime() + daysToAdd * 24 * 60 * 60 * 1000);
   const nouvelleDateIso = nouvelleDate.toISOString();
 
-  await supabase.from('patrons').update({
-    fin_abonnement: nouvelleDateIso,
-    statut: 'ACTIF',
-    plan: preservedPlan,
-    forfait: preservedPlan,
+  const { error: patProlErr } = await supabase.from('patrons').update({
     subscription_status: preservedStatus,
     subscription_end_date: nouvelleDateIso,
     abonnement_expire: nouvelleDateIso,
+    abonnement_expire_le: nouvelleDateIso,
     is_active: true,
-  } as any).eq('id', patronId);
+  }).eq('id', patronId);
+  if (patProlErr) {
+    console.error('[EfaAdmin] ERREUR UPDATE patrons prolongation:', patronId, patProlErr);
+  }
 
   await supabase.from('boutiques').update({
     plan: preservedPlan,

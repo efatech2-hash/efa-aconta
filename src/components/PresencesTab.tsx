@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Clock,
   Download,
@@ -6,6 +6,7 @@ import {
   X,
   Check,
   RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import type { Patron, Employe, Presence } from '../lib/types';
 import { db } from '../lib/db';
@@ -51,6 +52,7 @@ export const PresencesTab: React.FC<PresencesTabProps> = ({ patron, employes }) 
   const [editDepart, setEditDepart] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const saveEditLockRef = useRef(false);
 
   const loadPresences = useCallback(async () => {
     setIsLoading(true);
@@ -132,7 +134,7 @@ export const PresencesTab: React.FC<PresencesTabProps> = ({ patron, employes }) 
 
   const handleSaveCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingRow) return;
+    if (!editingRow || saveEditLockRef.current || isSavingEdit) return;
 
     const arriveeIso = editArrivee.trim()
       ? buildIsoFromDateAndTimeLome(editingRow.date, editArrivee)
@@ -150,6 +152,7 @@ export const PresencesTab: React.FC<PresencesTabProps> = ({ patron, employes }) 
       return;
     }
 
+    saveEditLockRef.current = true;
     setIsSavingEdit(true);
     setEditError(null);
 
@@ -231,6 +234,7 @@ export const PresencesTab: React.FC<PresencesTabProps> = ({ patron, employes }) 
       console.error('[PresencesTab] Erreur save correction:', err);
       setEditError("Erreur lors de l'enregistrement de la correction.");
     } finally {
+      saveEditLockRef.current = false;
       setIsSavingEdit(false);
     }
   };
@@ -456,9 +460,10 @@ export const PresencesTab: React.FC<PresencesTabProps> = ({ patron, employes }) 
               <button
                 type="submit"
                 disabled={isSavingEdit}
-                className="py-3 rounded-2xl bg-[#6C5CE7] hover:bg-[#5b4bc4] text-white font-black shadow-md disabled:opacity-60"
+                className="py-3 rounded-2xl bg-[#6C5CE7] hover:bg-[#5b4bc4] text-white font-black shadow-md disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
               >
-                {isSavingEdit ? 'Sauvegarde...' : 'Enregistrer'}
+                {isSavingEdit && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isSavingEdit ? 'Sauvegarde...' : 'Enregistrer'}</span>
               </button>
             </div>
           </form>

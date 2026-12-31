@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookMarked,
@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   X,
   Calendar,
+  Loader2,
 } from 'lucide-react';
 import type {
   Fournisseur,
@@ -101,6 +102,16 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
   const [rembNote, setRembNote] = useState('');
   const [rembError, setRembError] = useState<string | null>(null);
 
+  // Verrous anti-double-clic synchrones + états visuels de chargement
+  const [isSavingFrn, setIsSavingFrn] = useState(false);
+  const saveFrnLockRef = useRef(false);
+  const [isSavingLigne, setIsSavingLigne] = useState(false);
+  const saveLigneLockRef = useRef(false);
+  const [isSavingRemb, setIsSavingRemb] = useState(false);
+  const saveRembLockRef = useRef(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const deleteLockRef = useRef(false);
+
   const showNotice = (msg: string) => {
     setFeedback(msg);
     setTimeout(() => {
@@ -173,35 +184,53 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
 
   const handleSaveFournisseur = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saveFrnLockRef.current || isSavingFrn) return;
     const check = validateFournisseurInput(frnNom, frnTel);
     if (!check.valid) {
       setFrnError(check.error || 'Nom requis.');
       return;
     }
 
-    if (editingFournisseur) {
-      const updated = await updateFournisseur(editingFournisseur, check.nom, check.telephone);
-      setFournisseurs((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
-      showNotice(`Fournisseur "${updated.nom}" mis à jour.`);
-    } else {
-      const created = await createFournisseur(boutiqueId, patronId, check.nom, check.telephone);
-      setFournisseurs((prev) => [created, ...prev]);
-      showNotice(`Fournisseur "${created.nom}" ajouté.`);
+    saveFrnLockRef.current = true;
+    setIsSavingFrn(true);
+    try {
+      if (editingFournisseur) {
+        const updated = await updateFournisseur(editingFournisseur, check.nom, check.telephone);
+        setFournisseurs((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+        showNotice(`Fournisseur "${updated.nom}" mis à jour.`);
+      } else {
+        const created = await createFournisseur(boutiqueId, patronId, check.nom, check.telephone);
+        setFournisseurs((prev) => [created, ...prev]);
+        showNotice(`Fournisseur "${created.nom}" ajouté.`);
+      }
+      setShowFournisseurModal(false);
+      processSyncQueue().catch(() => {});
+    } catch (err: any) {
+      setFrnError(err?.message || "Erreur lors de l'enregistrement.");
+    } finally {
+      saveFrnLockRef.current = false;
+      setIsSavingFrn(false);
     }
-    setShowFournisseurModal(false);
-    processSyncQueue().catch(() => {});
   };
 
   const handleConfirmDeleteFournisseur = async () => {
-    if (!fournisseurToDelete) return;
-    await deleteFournisseur(fournisseurToDelete);
-    setFournisseurs((prev) => prev.filter((f) => f.id !== fournisseurToDelete.id));
-    setLignes((prev) => prev.filter((l) => l.fournisseur_id !== fournisseurToDelete.id));
-    setRemboursements((prev) => prev.filter((r) => r.fournisseur_id !== fournisseurToDelete.id));
-    if (selectedId === fournisseurToDelete.id) setSelectedId(null);
-    showNotice(`Fournisseur "${fournisseurToDelete.nom}" supprimé.`);
-    setFournisseurToDelete(null);
-    processSyncQueue().catch(() => {});
+    if (!fournisseurToDelete || deleteLockRef.current || isDeleting) return;
+    deleteLockRef.current = true;
+    setIsDeleting(true);
+    try {
+      const target = fournisseurToDelete;
+      await deleteFournisseur(target);
+      setFournisseurs((prev) => prev.filter((f) => f.id !== target.id));
+      setLignes((prev) => prev.filter((l) => l.fournisseur_id !== target.id));
+      setRemboursements((prev) => prev.filter((r) => r.fournisseur_id !== target.id));
+      if (selectedId === target.id) setSelectedId(null);
+      showNotice(`Fournisseur "${target.nom}" supprimé.`);
+      setFournisseurToDelete(null);
+      processSyncQueue().catch(() => {});
+    } finally {
+      deleteLockRef.current = false;
+      setIsDeleting(false);
+    }
   };
 
   // Ouvrir ajout / modif ligne produit
@@ -225,34 +254,43 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
 
   const handleSaveLigne = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFournisseur) return;
+    if (!selectedFournisseur || saveLigneLockRef.current || isSavingLigne) return;
     const check = validateFournisseurLigneInput(ligneProduit, ligneQte, lignePrix);
     if (!check.valid) {
       setLigneError(check.error || 'Informations invalides.');
       return;
     }
 
-    if (editingLigne) {
-      const updated = await updateFournisseurLigne(
-        editingLigne,
-        check.nom_produit,
-        check.quantite,
-        check.prix_unitaire
-      );
-      setLignes((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
-      showNotice(`Ligne "${updated.nom_produit}" mise à jour.`);
-    } else {
-      const created = await addFournisseurLigne(
-        selectedFournisseur,
-        check.nom_produit,
-        check.quantite,
-        check.prix_unitaire
-      );
-      setLignes((prev) => [...prev, created]);
-      showNotice(`Produit "${created.nom_produit}" ajouté à la fiche.`);
+    saveLigneLockRef.current = true;
+    setIsSavingLigne(true);
+    try {
+      if (editingLigne) {
+        const updated = await updateFournisseurLigne(
+          editingLigne,
+          check.nom_produit,
+          check.quantite,
+          check.prix_unitaire
+        );
+        setLignes((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+        showNotice(`Ligne "${updated.nom_produit}" mise à jour.`);
+      } else {
+        const created = await addFournisseurLigne(
+          selectedFournisseur,
+          check.nom_produit,
+          check.quantite,
+          check.prix_unitaire
+        );
+        setLignes((prev) => [...prev, created]);
+        showNotice(`Produit "${created.nom_produit}" ajouté à la fiche.`);
+      }
+      setShowLigneModal(false);
+      processSyncQueue().catch(() => {});
+    } catch (err: any) {
+      setLigneError(err?.message || "Erreur lors de l'enregistrement.");
+    } finally {
+      saveLigneLockRef.current = false;
+      setIsSavingLigne(false);
     }
-    setShowLigneModal(false);
-    processSyncQueue().catch(() => {});
   };
 
   const handleQuickAdjustLigneQte = async (l: FournisseurLigne, delta: number) => {
@@ -263,12 +301,20 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
   };
 
   const handleConfirmDeleteLigne = async () => {
-    if (!ligneToDelete) return;
-    await deleteFournisseurLigne(ligneToDelete);
-    setLignes((prev) => prev.filter((l) => l.id !== ligneToDelete.id));
-    showNotice(`Ligne "${ligneToDelete.nom_produit}" supprimée.`);
-    setLigneToDelete(null);
-    processSyncQueue().catch(() => {});
+    if (!ligneToDelete || deleteLockRef.current || isDeleting) return;
+    deleteLockRef.current = true;
+    setIsDeleting(true);
+    try {
+      const target = ligneToDelete;
+      await deleteFournisseurLigne(target);
+      setLignes((prev) => prev.filter((l) => l.id !== target.id));
+      showNotice(`Ligne "${target.nom_produit}" supprimée.`);
+      setLigneToDelete(null);
+      processSyncQueue().catch(() => {});
+    } finally {
+      deleteLockRef.current = false;
+      setIsDeleting(false);
+    }
   };
 
   // Remboursement
@@ -281,22 +327,31 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
 
   const handleSaveRemboursement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFournisseur) return;
+    if (!selectedFournisseur || saveRembLockRef.current || isSavingRemb) return;
     const check = validateRemboursement(rembMontant, selectedTotals.resteAPayer);
     if (!check.valid) {
       setRembError(check.error || 'Montant invalide.');
       return;
     }
 
-    const created = await addFournisseurRemboursement(
-      selectedFournisseur,
-      check.montant,
-      rembNote
-    );
-    setRemboursements((prev) => [created, ...prev]);
-    setShowRembModal(false);
-    showNotice(`Remboursement de ${formatMontantExactFr(created.montant)} F enregistré.`);
-    processSyncQueue().catch(() => {});
+    saveRembLockRef.current = true;
+    setIsSavingRemb(true);
+    try {
+      const created = await addFournisseurRemboursement(
+        selectedFournisseur,
+        check.montant,
+        rembNote
+      );
+      setRemboursements((prev) => [created, ...prev]);
+      setShowRembModal(false);
+      showNotice(`Remboursement de ${formatMontantExactFr(created.montant)} F enregistré.`);
+      processSyncQueue().catch(() => {});
+    } catch (err: any) {
+      setRembError(err?.message || "Erreur lors de l'enregistrement.");
+    } finally {
+      saveRembLockRef.current = false;
+      setIsSavingRemb(false);
+    }
   };
 
   const previewLigneTotal = computeLigneTotal(ligneQte, lignePrix);
@@ -655,9 +710,13 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-3 rounded-2xl bg-[#0984E3] hover:bg-blue-600 text-white font-black text-sm cursor-pointer shadow"
+                  disabled={isSavingLigne}
+                  className="flex-1 py-3 rounded-2xl bg-[#0984E3] hover:bg-blue-600 text-white font-black text-sm cursor-pointer shadow inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  {editingLigne ? 'Enregistrer' : 'Ajouter la ligne'}
+                  {isSavingLigne && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>
+                    {isSavingLigne ? 'Enregistrement...' : editingLigne ? 'Enregistrer' : 'Ajouter la ligne'}
+                  </span>
                 </button>
               </div>
             </form>
@@ -738,9 +797,11 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-3 rounded-2xl bg-[#00B894] hover:bg-emerald-600 text-white font-black text-sm cursor-pointer shadow"
+                  disabled={isSavingRemb}
+                  className="flex-1 py-3 rounded-2xl bg-[#00B894] hover:bg-emerald-600 text-white font-black text-sm cursor-pointer shadow inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Confirmer le remboursement
+                  {isSavingRemb && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isSavingRemb ? 'Enregistrement...' : 'Confirmer le remboursement'}</span>
                 </button>
               </div>
             </form>
@@ -759,17 +820,20 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
+                  disabled={isDeleting}
                   onClick={() => setLigneToDelete(null)}
-                  className="py-3 rounded-2xl bg-gray-200 text-gray-800 font-black text-sm cursor-pointer"
+                  className="py-3 rounded-2xl bg-gray-200 text-gray-800 font-black text-sm cursor-pointer disabled:opacity-60"
                 >
                   Annuler
                 </button>
                 <button
                   type="button"
+                  disabled={isDeleting}
                   onClick={handleConfirmDeleteLigne}
-                  className="py-3 rounded-2xl bg-red-600 text-white font-black text-sm cursor-pointer"
+                  className="py-3 rounded-2xl bg-red-600 text-white font-black text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Supprimer
+                  {isDeleting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isDeleting ? 'Suppression...' : 'Supprimer'}</span>
                 </button>
               </div>
             </div>
@@ -825,9 +889,11 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-3 rounded-2xl bg-[#1E3A8A] text-white font-black text-sm cursor-pointer"
+                  disabled={isSavingFrn}
+                  className="flex-1 py-3 rounded-2xl bg-[#1E3A8A] text-white font-black text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Enregistrer
+                  {isSavingFrn && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isSavingFrn ? 'Enregistrement...' : 'Enregistrer'}</span>
                 </button>
               </div>
             </form>
@@ -845,17 +911,20 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
+                  disabled={isDeleting}
                   onClick={() => setFournisseurToDelete(null)}
-                  className="py-3 rounded-2xl bg-gray-200 text-gray-800 font-black text-sm cursor-pointer"
+                  className="py-3 rounded-2xl bg-gray-200 text-gray-800 font-black text-sm cursor-pointer disabled:opacity-60"
                 >
                   Annuler
                 </button>
                 <button
                   type="button"
+                  disabled={isDeleting}
                   onClick={handleConfirmDeleteFournisseur}
-                  className="py-3 rounded-2xl bg-red-600 text-white font-black text-sm cursor-pointer"
+                  className="py-3 rounded-2xl bg-red-600 text-white font-black text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Oui, supprimer
+                  {isDeleting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isDeleting ? 'Suppression...' : 'Oui, supprimer'}</span>
                 </button>
               </div>
             </div>
@@ -1068,9 +1137,13 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
               </button>
               <button
                 type="submit"
-                className="flex-1 py-3 rounded-2xl bg-[#1E3A8A] hover:bg-blue-900 text-white font-black text-sm cursor-pointer shadow"
+                disabled={isSavingFrn}
+                className="flex-1 py-3 rounded-2xl bg-[#1E3A8A] hover:bg-blue-900 text-white font-black text-sm cursor-pointer shadow inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {editingFournisseur ? 'Enregistrer' : 'Ajouter'}
+                {isSavingFrn && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>
+                  {isSavingFrn ? 'Enregistrement...' : editingFournisseur ? 'Enregistrer' : 'Ajouter'}
+                </span>
               </button>
             </div>
           </form>
@@ -1089,17 +1162,20 @@ export const FournisseursScreen: React.FC<FournisseursScreenProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
+                disabled={isDeleting}
                 onClick={() => setFournisseurToDelete(null)}
-                className="py-3 rounded-2xl bg-gray-200 text-gray-800 font-black text-sm cursor-pointer"
+                className="py-3 rounded-2xl bg-gray-200 text-gray-800 font-black text-sm cursor-pointer disabled:opacity-60"
               >
                 Annuler
               </button>
               <button
                 type="button"
+                disabled={isDeleting}
                 onClick={handleConfirmDeleteFournisseur}
-                className="py-3 rounded-2xl bg-red-600 text-white font-black text-sm cursor-pointer"
+                className="py-3 rounded-2xl bg-red-600 text-white font-black text-sm cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Oui, supprimer
+                {isDeleting && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isDeleting ? 'Suppression...' : 'Oui, supprimer'}</span>
               </button>
             </div>
           </div>
