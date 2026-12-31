@@ -5,6 +5,7 @@ import type { Patron } from './types';
 import { generateReferralCode } from './ambassadeur';
 import { safeSupabaseWrite } from './supabaseHelper';
 import { uploadProfilePhoto } from './productStorage';
+import { isBoutiqueBlockedRecord, BOUTIQUE_BLOCKED_MESSAGE } from './boutiqueBlock';
 
 export interface EfaBoutiqueRecord {
   id: string;
@@ -29,6 +30,9 @@ export interface EfaBoutiqueRecord {
   has_paid_annuel?: boolean;
   referrals_count?: number;
   bonus_days_earned?: number;
+  status?: string;
+  statut?: string;
+  is_active?: boolean;
   created_at: string;
 }
 
@@ -141,8 +145,9 @@ export function boutiqueToPatron(b: EfaBoutiqueRecord | any, pinClear?: string):
   const rawPlan = ((b as any).plan || (b as any).forfait || '').toLowerCase().trim();
   const rawStatus = ((b as any).status || (b as any).statut || '').toLowerCase().trim();
   const amt = Number((b as any).last_payment_amount) || 0;
+  const isBlocked = isBoutiqueBlockedRecord(b);
 
-  const isStatusActive = rawStatus === 'active' || rawStatus === 'actif' || rawStatus === '';
+  const isStatusActive = !isBlocked && (rawStatus === 'active' || rawStatus === 'actif' || rawStatus === '');
   const isPopulaireAvance =
     rawPlan === 'populaire_avance' ||
     rawPlan.includes('populaire_avance') ||
@@ -217,7 +222,9 @@ export function boutiqueToPatron(b: EfaBoutiqueRecord | any, pinClear?: string):
     subscription_end_date: finAbonnement,
     fin_abonnement: finAbonnement,
     forfait: isPro ? 'pro' : (b as any).forfait || b.plan,
-    statut: isStatusActive ? 'ACTIF' : (b as any).statut,
+    status: isBlocked ? 'bloque' : ((b as any).status || undefined),
+    statut: isBlocked ? 'BLOQUE' : (isStatusActive ? 'ACTIF' : (b as any).statut),
+    is_active: isBlocked ? false : (b.is_active === undefined ? true : Boolean(b.is_active)),
     referral_code: (b as any).code_parrainage || b.referral_code || (b as any).code_parrain || undefined,
     code_parrainage: (b as any).code_parrainage || b.referral_code || (b as any).code_parrain || undefined,
     referred_by: b.referred_by || (b as any).referred_by_code || null,
@@ -645,6 +652,7 @@ export async function loginBoutique({
   success: boolean;
   boutique?: EfaBoutiqueRecord;
   error?: string;
+  blocked?: boolean;
   limitReached?: boolean;
   limitDetails?: {
     plan: string;
@@ -683,8 +691,9 @@ export async function loginBoutique({
         const rawPlan = ((centralBtq as any).plan || (centralBtq as any).forfait || '').toLowerCase().trim();
         const rawStatus = ((centralBtq as any).status || (centralBtq as any).statut || '').toLowerCase().trim();
         const subEndDate = (centralBtq as any).subscription_end_date || (centralBtq as any).subscription_end || (centralBtq as any).fin_abonnement || centralBtq.date_fin_essai;
+        const centralIsBlocked = isBoutiqueBlockedRecord(centralBtq);
 
-        const isStatusActive = rawStatus === 'active' || rawStatus === 'actif' || rawStatus === '';
+        const isStatusActive = !centralIsBlocked && (rawStatus === 'active' || rawStatus === 'actif' || rawStatus === '');
         const amtCentral = Number((centralBtq as any).last_payment_amount) || 0;
         const isPopulaireAvance =
           rawPlan === 'populaire_avance' ||
@@ -730,7 +739,8 @@ export async function loginBoutique({
           date_fin_essai: subEndDate || new Date(Date.now() + 365 * 86400000).toISOString(),
           date_inscription: remotePatMeta?.date_inscription || centralBtq.created_at,
           created_at: centralBtq.created_at || new Date().toISOString(),
-          status: isStatusActive ? 'active' : (centralBtq.status || 'active'),
+          status: centralIsBlocked ? 'bloque' : (isStatusActive ? 'active' : (centralBtq.status || 'active')),
+          is_active: !centralIsBlocked,
           subscription_end: subEndDate,
           subscription_end_date: subEndDate,
           isProActive: isPro,
@@ -769,7 +779,8 @@ export async function loginBoutique({
           const rawPlan = ((bInfo?.plan || (remotePatron as any).plan || '').toLowerCase().trim());
           const rawStatus = ((bInfo?.status || bInfo?.statut || '').toLowerCase().trim());
           const subEndDate = bInfo?.subscription_end_date || bInfo?.subscription_end || remotePatron.trial_end_date || remotePatron.subscription_end_date;
-          const isStatusActive = rawStatus === 'active' || rawStatus === 'actif' || rawStatus === '';
+          const fallbackIsBlocked = isBoutiqueBlockedRecord(bInfo) || isBoutiqueBlockedRecord(remotePatron);
+          const isStatusActive = !fallbackIsBlocked && (rawStatus === 'active' || rawStatus === 'actif' || rawStatus === '');
           const amtFallback = Number(bInfo?.last_payment_amount) || 0;
           const isPopulaireAvance =
             rawPlan === 'populaire_avance' ||
@@ -813,7 +824,8 @@ export async function loginBoutique({
             date_fin_essai: subEndDate || new Date(Date.now() + 365 * 86400000).toISOString(),
             date_inscription: remotePatron.date_inscription || remotePatron.created_at,
             created_at: remotePatron.created_at || new Date().toISOString(),
-            status: isStatusActive ? 'active' : 'active',
+            status: fallbackIsBlocked ? 'bloque' : (isStatusActive ? 'active' : (bInfo?.status || 'active')),
+            is_active: !fallbackIsBlocked,
             subscription_end: subEndDate,
             subscription_end_date: subEndDate,
             isProActive: isPro,
@@ -849,6 +861,9 @@ export async function loginBoutique({
               ? 'populaire'
               : 'essai',
           date_fin_essai: match.trial_end_date || new Date(Date.now() + 21 * 86400000).toISOString(),
+          status: match.status,
+          statut: match.statut,
+          is_active: match.is_active,
           created_at: match.created_at,
         };
       }
@@ -858,6 +873,16 @@ export async function loginBoutique({
       return {
         success: false,
         error: `Boutique "${nomOrSlug}" introuvable. Vérifiez l'orthographe du nom de boutique.`,
+      };
+    }
+
+    // 3.5. BLOCAGE SUPER ADMIN — vérifié AVANT le code PIN (ne révèle pas si le PIN est bon
+    //      et reste strictement distinct de l'Anti Brute Force PIN 5 essais = 5 min).
+    if (isBoutiqueBlockedRecord(boutique)) {
+      return {
+        success: false,
+        blocked: true,
+        error: BOUTIQUE_BLOCKED_MESSAGE,
       };
     }
 

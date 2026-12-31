@@ -13,6 +13,11 @@ import { speakFrench } from '../lib/speech';
 import { getEmployeRoleLabel, normalizeEmployeRole } from '../lib/accord';
 import { supabase } from '../lib/supabase';
 import { db } from '../lib/db';
+import {
+  isBoutiqueBlockedRecord,
+  checkBoutiqueBlockedRemote,
+  BOUTIQUE_BLOCKED_MESSAGE,
+} from '../lib/boutiqueBlock';
 
 interface PinLockScreenProps {
   patron: Patron;
@@ -170,6 +175,23 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
       }
       setIsVerifying(true);
       setErrorMsg(null);
+
+      // Blocage Super Admin : vérifié AVANT le PIN (ni fuite sur la validité du PIN, ni brute force)
+      if (isBoutiqueBlockedRecord(patron)) {
+        setErrorMsg(BOUTIQUE_BLOCKED_MESSAGE);
+        speakFrench('Cette boutique est temporairement bloquée.');
+        setEnteredPin('');
+        setIsVerifying(false);
+        return;
+      }
+      const remoteBlockCheck = await checkBoutiqueBlockedRemote(activeBoutiqueId, supabase);
+      if (remoteBlockCheck.blocked) {
+        setErrorMsg(BOUTIQUE_BLOCKED_MESSAGE);
+        speakFrench('Cette boutique est temporairement bloquée.');
+        setEnteredPin('');
+        setIsVerifying(false);
+        return;
+      }
 
       let remoteEmpData: any = null;
       if (selectedUser.role !== 'patron') {

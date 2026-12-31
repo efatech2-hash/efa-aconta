@@ -1422,17 +1422,55 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
   // Action : Bloquer / Débloquer
   const handleToggleBlockBoutique = async (boutique: AdminBoutique) => {
     const newActiveState = !boutique.is_active;
+    const nowIso = new Date().toISOString();
     try {
+      let apiSucceeded = false;
       try {
-        await adminFetch('/api/admin/boutiques/toggle-status', {
+        const res = await adminFetch('/api/admin/boutiques/toggle-status', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ boutique_id: boutique.id, is_active: newActiveState }),
         });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          apiSucceeded = Boolean(data?.success !== false);
+        }
       } catch {}
 
-      await supabase.from('boutiques').update({ is_active: newActiveState, status: newActiveState ? 'active' : 'bloque', updated_at: new Date().toISOString() }).eq('id', boutique.id);
-      await supabase.from('patrons').update({ is_active: newActiveState }).eq('id', boutique.id);
+      if (!apiSucceeded) {
+        const { error: btqErr } = await supabase
+          .from('boutiques')
+          .update({
+            is_active: newActiveState,
+            status: newActiveState ? 'active' : 'bloque',
+            updated_at: nowIso,
+          })
+          .eq('id', boutique.id);
+        if (btqErr) throw btqErr;
+
+        await supabase
+          .from('patrons')
+          .update({ is_active: newActiveState })
+          .eq('id', boutique.id);
+
+        try {
+          await supabase.from('audit_logs').insert([
+            {
+              id: `aud_sa_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+              boutique_id: boutique.id,
+              patron_id: boutique.id,
+              employe_id: null,
+              employe_nom: 'Super Admin',
+              employe_role: 'super_admin',
+              action: newActiveState ? 'boutique_debloquee' : 'boutique_bloquee',
+              details: newActiveState
+                ? `Boutique ${boutique.nom_boutique || boutique.id} débloquée par Super Admin`
+                : `Boutique ${boutique.nom_boutique || boutique.id} bloquée par Super Admin`,
+              created_at: nowIso,
+            },
+          ]);
+        } catch {}
+      }
 
       showToast(
         newActiveState
@@ -1442,7 +1480,7 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
       );
       await loadBoutiques();
     } catch (err: any) {
-      showToast('Erreur lors du changement de statut', 'error');
+      showToast(err?.message || 'Erreur lors du changement de statut', 'error');
     }
   };
 

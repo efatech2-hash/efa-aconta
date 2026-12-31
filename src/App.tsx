@@ -43,6 +43,13 @@ import { isSubscriptionExpired, syncEmployeesSubscription, isBoutiquePro, checkC
 import { speakFrench } from './lib/speech';
 import { normalizeEmployeRole, isCaissierRole, isGerantRole, round2, formatMontantExactFr } from './lib/accord';
 import { checkCaissePourDepense } from './lib/caisse';
+import {
+  isBoutiqueBlockedRecord,
+  BOUTIQUE_BLOCKED_MESSAGE,
+  EFA_SUPPORT_PHONE,
+  EFA_SUPPORT_WHATSAPP_DIGITS,
+} from './lib/boutiqueBlock';
+import { Lock, RefreshCw, LogOut, MessageCircle } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { getIsPickingPhoto } from './lib/camera';
 import { App as CapacitorApp } from '@capacitor/app';
@@ -521,7 +528,8 @@ export default function App() {
               remotePatron?.fin_abonnement,
               remotePatron?.abonnement_expire
             );
-            const isStatusActive = rawStatus === 'active' || rawStatus === 'actif' || rawStatus === '';
+            const remoteIsBlocked = isBoutiqueBlockedRecord(bDataRecord);
+            const isStatusActive = !remoteIsBlocked && (rawStatus === 'active' || rawStatus === 'actif' || rawStatus === '');
 
             const converted = boutiqueToPatron(bDataRecord);
             const mainDateInscription =
@@ -577,7 +585,9 @@ export default function App() {
                 current_plan: isPro ? 'pro' : isPopulaireAvance ? 'populaire_avance' : isPopulaire ? 'populaire' : converted.current_plan,
                 forfait: isPopulaireAvance ? 'populaire_avance' : isPopulaire ? 'populaire' : isPro ? bestPlanRaw : converted.forfait,
                 isProActive: isPro,
-                statut: isStatusActive ? 'ACTIF' : currentPatron.statut,
+                is_active: !remoteIsBlocked,
+                status: remoteIsBlocked ? 'bloque' : (bDataRecord.status || 'active'),
+                statut: remoteIsBlocked ? 'BLOQUE' : (isStatusActive ? 'ACTIF' : currentPatron.statut),
                 subscription_end_date: subEndDate || currentPatron.subscription_end_date,
                 abonnement_expire: subEndDate || currentPatron.abonnement_expire,
                 fin_abonnement: subEndDate || currentPatron.fin_abonnement,
@@ -602,6 +612,9 @@ export default function App() {
                 subscription_end_date: subEndDate || converted.subscription_end_date,
                 abonnement_expire: subEndDate || converted.abonnement_expire,
                 fin_abonnement: subEndDate || converted.fin_abonnement,
+                is_active: !remoteIsBlocked,
+                status: remoteIsBlocked ? 'bloque' : (bDataRecord.status || 'active'),
+                statut: remoteIsBlocked ? 'BLOQUE' : (isStatusActive ? 'ACTIF' : converted.statut),
                 isProActive: isPro,
               };
             }
@@ -656,6 +669,21 @@ export default function App() {
                 current_plan: rSubStatus !== 'trial' ? rSubStatus : currentPatron.current_plan,
                 forfait: rSubStatus !== 'trial' ? rRawPlan : currentPatron.forfait,
                 isProActive: rIsPro || Boolean(currentPatron.isProActive),
+                is_active: isBoutiqueBlockedRecord(remotePatron)
+                  ? false
+                  : remotePatron.is_active === true
+                  ? true
+                  : currentPatron.is_active,
+                status: isBoutiqueBlockedRecord(remotePatron)
+                  ? 'bloque'
+                  : remotePatron.is_active === true
+                  ? 'active'
+                  : currentPatron.status,
+                statut: isBoutiqueBlockedRecord(remotePatron)
+                  ? 'BLOQUE'
+                  : remotePatron.is_active === true
+                  ? 'ACTIF'
+                  : currentPatron.statut,
               };
             } else {
               currentPatron = {
@@ -690,6 +718,9 @@ export default function App() {
                 current_plan: rSubStatus,
                 forfait: rSubStatus !== 'trial' ? rRawPlan : 'essai',
                 isProActive: rIsPro,
+                is_active: !isBoutiqueBlockedRecord(remotePatron),
+                status: isBoutiqueBlockedRecord(remotePatron) ? 'bloque' : 'active',
+                statut: isBoutiqueBlockedRecord(remotePatron) ? 'BLOQUE' : 'ACTIF',
                 created_at: remotePatron.created_at || new Date().toISOString(),
               };
             }
@@ -1554,6 +1585,11 @@ export default function App() {
 
   const handleConfirmVoiceAction = async () => {
     if (!pendingVoiceAction || !patron || !currentUser) return;
+    if (isBoutiqueBlockedRecord(patron)) {
+      setPendingVoiceAction(null);
+      showToast(BOUTIQUE_BLOCKED_MESSAGE, 'warning');
+      return;
+    }
     const action = pendingVoiceAction;
     setPendingVoiceAction(null);
     const activeBoutiqueId = getActiveBoutiqueId(patron);
@@ -1920,6 +1956,64 @@ export default function App() {
             </div>
           </div>
         )}
+      </div>
+    );
+  }
+
+  // BLOCAGE SUPER ADMIN : coupe immédiatement la session active (patron & employés)
+  // sans supprimer aucune donnée ni modifier l'abonnement ou les autres boutiques.
+  if (isBoutiqueBlockedRecord(patron)) {
+    const waText = encodeURIComponent(
+      `Bonjour EFA ACONTA, ma boutique "${patron.nom_boutique || patron.id}" est temporairement bloquée. Merci de m'aider à régulariser.`
+    );
+    return (
+      <div className="min-h-[100dvh] w-full bg-gradient-to-br from-[#F8FAFC] via-[#EFF6FF] to-[#FEF2F2] flex items-center justify-center p-4 select-none">
+        <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border-2 border-red-200 p-6 sm:p-8 text-center space-y-5">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-red-100 text-red-600 flex items-center justify-center shadow-inner">
+            <Lock className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900">
+              Boutique temporairement bloquée
+            </h1>
+            <p className="text-sm font-semibold text-slate-600 leading-relaxed">
+              {BOUTIQUE_BLOCKED_MESSAGE}
+            </p>
+            <p className="text-xs font-bold text-slate-500 pt-1">
+              Boutique : <span className="text-slate-800">{patron.nom_boutique || patron.id}</span>
+            </p>
+          </div>
+          <div className="space-y-2.5 pt-2">
+            <a
+              href={`https://wa.me/${EFA_SUPPORT_WHATSAPP_DIGITS}?text=${waText}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md transition"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>Contacter EFA ACONTA ({EFA_SUPPORT_PHONE})</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => loadDatabase({ force: true })}
+              className="w-full py-3 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm flex items-center justify-center gap-2 shadow-sm transition cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4 shrink-0" />
+              <span>Vérifier à nouveau</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full py-3 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span>Changer de boutique / Déconnexion</span>
+            </button>
+          </div>
+          <p className="text-[11px] font-medium text-slate-400">
+            Vos ventes, stocks, crédits et abonnement sont conservés en sécurité.
+          </p>
+        </div>
       </div>
     );
   }

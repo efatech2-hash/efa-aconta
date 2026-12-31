@@ -40,7 +40,9 @@ export interface Patron {
   subscription_end_date?: string;
   fin_abonnement?: string;
   forfait?: string;
+  status?: string;
   statut?: string;
+  is_active?: boolean;
   email?: string;
   referral_code?: string; // code unique ex: EFA-X7Y2Z
   code_parrainage?: string; // colonne SQL patrons.code_parrainage

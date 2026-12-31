@@ -13,6 +13,11 @@ import { speakFrench } from '../lib/speech';
 import { getAccord, getEmployeRoleLabel, normalizeEmployeRole } from '../lib/accord';
 import { logAction } from '../lib/historique';
 import { supabase } from '../lib/supabase';
+import {
+  isBoutiqueBlockedRecord,
+  checkBoutiqueBlockedRemote,
+  BOUTIQUE_BLOCKED_MESSAGE,
+} from '../lib/boutiqueBlock';
 
 interface WhoIsSellingModalProps {
   isOpen: boolean;
@@ -125,6 +130,23 @@ export const WhoIsSellingModal: React.FC<WhoIsSellingModalProps> = ({
 
     setIsChecking(true);
     setErrorMsg(null);
+
+    // Blocage Super Admin : vérifié AVANT le PIN (ne révèle pas si le PIN est bon, distinct du brute force)
+    if (isBoutiqueBlockedRecord(patron)) {
+      setErrorMsg(BOUTIQUE_BLOCKED_MESSAGE);
+      speakFrench('Cette boutique est temporairement bloquée.');
+      setEnteredPin('');
+      setIsChecking(false);
+      return;
+    }
+    const remoteBlockCheck = await checkBoutiqueBlockedRemote(activeBoutiqueId, supabase);
+    if (remoteBlockCheck.blocked) {
+      setErrorMsg(BOUTIQUE_BLOCKED_MESSAGE);
+      speakFrench('Cette boutique est temporairement bloquée.');
+      setEnteredPin('');
+      setIsChecking(false);
+      return;
+    }
 
     let remoteEmpData: any = null;
     if (selectedCandidate.role !== 'patron') {

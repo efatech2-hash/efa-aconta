@@ -1730,13 +1730,51 @@ app.post('/api/admin/boutiques/activate', requireAdminAuth, async (req: Request,
 app.post('/api/admin/boutiques/toggle-status', requireAdminAuth, async (req: Request, res: Response) => {
   try {
     const { boutique_id, is_active } = req.body || {};
-    if (!boutique_id) return res.status(400).json({ error: 'boutique_id requis' });
+    const cleanId = String(boutique_id || '').trim();
+    if (!cleanId || typeof is_active !== 'boolean') {
+      return res.status(400).json({ success: false, error: 'boutique_id (texte) et is_active (booléen) requis' });
+    }
 
-    const newActive = Boolean(is_active);
-    await supabase.from('boutiques').update({ is_active: newActive, status: newActive ? 'active' : 'bloque', updated_at: new Date().toISOString() }).eq('id', boutique_id);
-    await supabase.from('patrons').update({ is_active: newActive }).eq('id', boutique_id);
+    const newActive = is_active;
+    const nowIso = new Date().toISOString();
+    const { error: btqErr } = await supabase
+      .from('boutiques')
+      .update({
+        is_active: newActive,
+        status: newActive ? 'active' : 'bloque',
+        updated_at: nowIso,
+      })
+      .eq('id', cleanId);
+    if (btqErr) {
+      return res.status(500).json({ success: false, error: btqErr.message });
+    }
 
-    return res.json({ success: true, is_active: newActive });
+    await supabase.from('patrons').update({ is_active: newActive }).eq('id', cleanId);
+
+    try {
+      await supabase.from('audit_logs').insert([
+        {
+          id: `aud_sa_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+          boutique_id: cleanId,
+          patron_id: cleanId,
+          employe_id: null,
+          employe_nom: 'Super Admin',
+          employe_role: 'super_admin',
+          action: newActive ? 'boutique_debloquee' : 'boutique_bloquee',
+          details: newActive
+            ? `Boutique ${cleanId} débloquée par Super Admin`
+            : `Boutique ${cleanId} bloquée par Super Admin`,
+          created_at: nowIso,
+        },
+      ]);
+    } catch {}
+
+    return res.json({
+      success: true,
+      boutique_id: cleanId,
+      is_active: newActive,
+      status: newActive ? 'active' : 'bloque',
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }
