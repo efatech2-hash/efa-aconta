@@ -250,7 +250,7 @@ export async function isPatronOrAnyBoutiquePro(patron?: Patron | null): Promise<
   try {
     const ownerId = patron.parentId || patron.ownerId || (patron as any).patron_id || patron.id;
     if (typeof navigator !== 'undefined' && navigator.onLine) {
-      const orFilter = `id.eq.${ownerId},patron_id.eq.${ownerId}${patron.telephone ? `,telephone.eq.${patron.telephone}` : ''}`;
+      const orFilter = `id.eq.${ownerId},patron_id.eq.${ownerId}`;
       const { data: btqs } = await supabase
         .from('boutiques')
         .select('id, plan, status, statut, last_payment_amount')
@@ -341,10 +341,10 @@ export async function resolvePatronStoreIds(patron: Patron): Promise<{ ownerId: 
         const { data: siblingStores } = await supabase
           .from('boutiques')
           .select('id, patron_id')
-          .or(`id.eq.${ownerId},patron_id.eq.${ownerId}${patron.telephone ? `,telephone.eq.${patron.telephone}` : ''}`);
+          .or(`id.eq.${ownerId},patron_id.eq.${ownerId}`);
         if (Array.isArray(siblingStores)) {
           for (const s of siblingStores) {
-            if (s.id) idSet.add(s.id);
+            if (s.id && (s.id === ownerId || s.patron_id === ownerId)) idSet.add(s.id);
           }
         }
       } catch {}

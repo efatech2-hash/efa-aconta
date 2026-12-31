@@ -293,10 +293,11 @@ async function runTests() {
 
   const ambSrc = fs.readFileSync('src/lib/ambassadeur.ts', 'utf8');
   assert.ok(
-    ambSrc.includes("filleul.id.startsWith('btq_sub_')") &&
-      ambSrc.includes('alreadyRewardedParr') &&
-      ambSrc.includes('mainFilleulId'),
-    'ambassadeur.ts must enforce pre-RPC deduplication & main patron ID only'
+    ambSrc.includes("mainFilleulId.startsWith('btq_sub_')") &&
+      ambSrc.includes("supabase.rpc('reward_referral_bonus'") &&
+      ambSrc.includes('mainFilleulId') &&
+      ambSrc.includes('filleul.referral_bonus_given === true'),
+    'ambassadeur.ts must enforce main patron ID only and delegate deduplication atomically to reward_referral_bonus RPC'
   );
 
   // 4. FIX 4-POINTS : Inscription Photo Patron + Genre + Indicatifs WhatsApp + Paramètres Boutique Nom+Modifier
@@ -371,12 +372,16 @@ async function runTests() {
     false,
     'ambassadeur.ts and server.ts must NEVER extend filleul expiration (+60j is parrain only)'
   );
+  const sqlUnifiedRefSrc = fs.readFileSync('supabase/migrations/20261231_000014_referral_atomic_pending_and_unique.sql', 'utf8');
   assert.ok(
     ambSrc.includes(".from('parrainage')") &&
-      ambSrc.includes(".eq('filleul_id', mainFilleulId)") &&
-      serverSrc.includes(".from('parrainage')") &&
-      sqlSrc.includes("LIKE 'btq_sub_%'"),
-    'Referral bonus must verify parrainage WHERE filleul_id = patron_principal and exclude btq_sub_'
+      ambSrc.includes("supabase.rpc('reward_referral_bonus'") &&
+      serverSrc.includes("supabase.rpc('reward_referral_bonus'") &&
+      sqlUnifiedRefSrc.includes('FROM public.parrainage') &&
+      sqlUnifiedRefSrc.includes('WHERE filleul_id = target_filleul_id') &&
+      sqlSrc.includes("LIKE 'btq_sub_%'") &&
+      sqlUnifiedRefSrc.includes("LIKE 'btq_sub_%'"),
+    'Referral bonus must delegate to atomic RPC that verifies parrainage WHERE filleul_id = target_filleul_id and excludes btq_sub_'
   );
 
   // PROLONGE must NEVER turn Populaire into Pro
@@ -518,13 +523,17 @@ async function runTests() {
   assert.equal(staleBtqPopBonus.preservedSubStatus, 'populaire');
 
   const sqlFixSrc = fs.readFileSync('supabase/migrations/20261113_000001_fix_referral_preserve_plan_and_atomic_stock.sql', 'utf8');
+  const sqlUnifiedSrc = fs.readFileSync('supabase/migrations/20261231_000014_referral_atomic_pending_and_unique.sql', 'utf8');
   assert.ok(
     sqlFixSrc.includes('p_preserved_plan') &&
       sqlFixSrc.includes('p_preserved_sub_status') &&
       sqlFixSrc.includes('decrement_product_stock') &&
-      serverSrc.includes('preservedSubStatus') &&
-      serverSrc.includes('subscription_status: preservedSubStatus'),
-    'SQL migration and server.ts must preserve parrain active plan across boutiques & patrons'
+      serverSrc.includes("supabase.rpc('reward_referral_bonus'") &&
+      serverSrc.includes("supabase.rpc('unlock_pending_referral_bonuses'") &&
+      sqlUnifiedSrc.includes('populaire_avance') &&
+      sqlUnifiedSrc.indexOf("p_raw_plan LIKE '%populaire_avance%'") <
+        sqlUnifiedSrc.indexOf("p_raw_plan LIKE '%populaire%'"),
+    'SQL migrations and server.ts must delegate to atomic referral RPC and preserve populaire_avance before populaire'
   );
 
   // 8. BUG 2 : CAISSES BOUTIQUES PRO STRICTEMENT INDÉPENDANTES

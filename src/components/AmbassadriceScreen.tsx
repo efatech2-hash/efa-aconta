@@ -101,11 +101,15 @@ export const AmbassadriceScreen: React.FC<AmbassadriceScreenProps> = ({
     };
   }, [referralCode, parrainages]);
 
-  // Filleuls validés ayant payé 1 AN
-  const filleulsValides = filleulsList.filter((f) => f.isBonusAwarded || f.statutText.startsWith('Payé 1 AN'));
+  // Filleuls validés ayant déclenché le bonus +60j (hors en attente Option A)
+  const filleulsValides = filleulsList.filter((f) => f.isBonusAwarded === true);
   const countValides = filleulsValides.length;
 
-  // Total jours / mois gratuits gagnés (+60j = 2 mois par filleul 1 an)
+  // Récompenses en attente (filleul passé en 1 AN alors que le parrain n'est pas encore en 1 AN payé)
+  const pendingRewards = filleulsList.filter((f) => f.isPendingAnnualReward === true);
+  const pendingCount = pendingRewards.length;
+
+  // Total jours / mois gratuits gagnés (+60j = 2 mois par filleul validé)
   const totalJoursGagnes = patron.bonus_days_earned || countValides * 60;
   const totalMoisGagnes = Math.floor(totalJoursGagnes / 30);
 
@@ -264,6 +268,25 @@ export const AmbassadriceScreen: React.FC<AmbassadriceScreenProps> = ({
         </div>
       </div>
 
+      {/* BANNIÈRE RÉCOMPENSES EN ATTENTE (OPTION A) */}
+      {pendingCount > 0 && (
+        <div className="bg-amber-50 border-2 border-amber-400 rounded-3xl p-5 shadow-sm">
+          <div className="flex items-start gap-3">
+            <Clock className="w-7 h-7 text-amber-600 flex-shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h4 className="text-base sm:text-lg font-black text-amber-900">
+                {pendingCount === 1
+                  ? '1 récompense en attente, passe en abonnement 1 an pour débloquer tes 60 jours gratuits.'
+                  : `${pendingCount} récompenses en attente, passe en abonnement 1 an pour débloquer tes ${pendingCount * 60} jours gratuits.`}
+              </h4>
+              <p className="text-xs sm:text-sm font-bold text-amber-800">
+                Pas de date d'expiration : tes jours bonus seront ajoutés automatiquement dès que tu actives un forfait 1 AN (Populaire, Populaire Avancé ou Pro).
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* RÈGLE D'OR : EXPLICATION CLAIRE */}
       <div className="bg-emerald-50 border-2 border-emerald-400 rounded-3xl p-5">
         <div className="flex items-start gap-3">
@@ -392,6 +415,13 @@ export const AmbassadriceScreen: React.FC<AmbassadriceScreenProps> = ({
                       <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
                         <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
                         <span>Payé 1 AN (Bonus +60j donné ✅)</span>
+                      </span>
+                    );
+                  case 'Payé 1 AN (En attente du parrain ⏳)':
+                    return (
+                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-900 border border-amber-400">
+                        <Clock className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Payé 1 AN (En attente du parrain ⏳)</span>
                       </span>
                     );
                   case 'Payé 6 mois (non éligible)':

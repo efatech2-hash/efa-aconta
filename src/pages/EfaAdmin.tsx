@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { SuperAdminScreen } from '../components/SuperAdminScreen';
 import { supabase } from '../lib/supabase';
-import { checkAndGiveReferralBonus } from '../lib/ambassadeur';
+import { checkAndGiveReferralBonus, unlockPendingReferralBonuses } from '../lib/ambassadeur';
 import { getCachedTarifs } from '../lib/tarifs';
 
 async function activatePlanHelper(
@@ -65,7 +65,7 @@ async function activatePlanHelper(
     plan: opts.plan,
     subscription_end: fin,
     subscription_end_date: fin,
-    has_paid_annuel: opts.isAnnuel,
+    ...(opts.isAnnuel ? { has_paid_annuel: true } : {}),
     is_active: true,
     status: 'active',
     last_payment_amount: opts.amount,
@@ -80,6 +80,9 @@ async function activatePlanHelper(
         last_payment_amount: opts.amount,
         duration_days: opts.durationDays,
       });
+    } catch {}
+    try {
+      await unlockPendingReferralBonuses(patronId);
     } catch {}
   }
 

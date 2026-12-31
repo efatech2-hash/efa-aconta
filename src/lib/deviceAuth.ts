@@ -766,11 +766,10 @@ export async function loginBoutique({
           let bInfo: any = null;
           try {
             const safePatronId = String(remotePatron.id || '').replace(/[,()\\'";]/g, '');
-            const safeTel = String(remotePatron.telephone || '').replace(/[,()\\'";]/g, '');
             const { data: bReal } = await supabase
               .from('boutiques')
               .select('*')
-              .or(`id.eq.${safePatronId}${safeTel ? `,telephone.eq.${safeTel}` : ''}`)
+              .eq('id', safePatronId)
               .limit(1)
               .maybeSingle();
             bInfo = bReal;

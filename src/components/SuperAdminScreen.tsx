@@ -37,6 +37,7 @@ import { supabase } from '../lib/supabase';
 import { db } from '../lib/db';
 import {
   checkAndGiveReferralBonus,
+  unlockPendingReferralBonuses,
   getTotalAnnualReferralsCount,
   getReferralsListCentral,
   type CentralReferralRow,
@@ -87,16 +88,6 @@ export interface PatronGroupInfo {
   subBadgeText: string;
 }
 
-function cleanDigits(phone?: string): string {
-  if (!phone) return '';
-  return phone.replace(/\D/g, '');
-}
-
-function cleanOwner(name?: string): string {
-  if (!name) return '';
-  return name.trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
 export function computeBoutiqueGroups(allBoutiques: AdminBoutique[]): Map<string, PatronGroupInfo> {
   const result = new Map<string, PatronGroupInfo>();
   const n = allBoutiques.length;
@@ -120,39 +111,15 @@ export function computeBoutiqueGroups(allBoutiques: AdminBoutique[]): Map<string
       }
 
       let isSame = false;
-      // 1. Même patron_id explicite de sous-boutique
+      // ISOLATION STRICTE : Regrouper UNIQUEMENT par lien explicite patron_id de sous-boutique.
+      // JAMAIS par téléphone, WhatsApp, nom de propriétaire ou nom de boutique (deux comptes
+      // indépendants peuvent légitimement utiliser le même numéro de téléphone ou un nom proche).
       if (
         (a.patron_id && a.patron_id === b.id && a.id !== b.id) ||
         (b.patron_id && b.patron_id === a.id && b.id !== a.id) ||
         (a.patron_id && b.patron_id && a.patron_id === b.patron_id && a.patron_id !== a.id && b.patron_id !== b.id)
       ) {
         isSame = true;
-      }
-
-      // 2. Même téléphone / WhatsApp réel (au moins 8 chiffres identiques)
-      if (!isSame) {
-        const phoneA = cleanDigits(a.whatsapp_number || a.telephone);
-        const phoneB = cleanDigits(b.whatsapp_number || b.telephone);
-        if (phoneA.length >= 8 && phoneB.length >= 8 && phoneA.slice(-8) === phoneB.slice(-8)) {
-          // Si l'un des deux est un filleul d'un autre code, ne pas fusionner
-          if (!refA && !refB) {
-            isSame = true;
-          }
-        }
-      }
-
-      // 3. Même propriétaire réel (au moins 3 caractères, JAMAIS sur le terme générique 'patron')
-      if (!isSame) {
-        const ownerA = cleanOwner(a.nom_personne);
-        const ownerB = cleanOwner(b.nom_personne);
-        const isGeneric = !ownerA || ['patron', 'proprietaire', 'admin', 'user', 'test', 'boutique'].includes(ownerA);
-        if (!isGeneric && ownerA.length >= 3 && ownerA === ownerB && !refA && !refB) {
-          const phoneA = cleanDigits(a.whatsapp_number || a.telephone);
-          const phoneB = cleanDigits(b.whatsapp_number || b.telephone);
-          if (phoneA.length >= 8 && phoneB.length >= 8 && phoneA.slice(-8) === phoneB.slice(-8)) {
-            isSame = true;
-          }
-        }
       }
 
       if (isSame) {
@@ -184,8 +151,12 @@ export function computeBoutiqueGroups(allBoutiques: AdminBoutique[]): Map<string
 
     const groupBoutiques = componentIndices.map((idx) => allBoutiques[idx]);
 
-    // Boutique avec created_at la plus ancienne = Principale
+    // La vraie boutique principale (sans patron_id externe) passe TOUJOURS en premier,
+    // puis les sous-boutiques par created_at croissante (plus ancienne d'abord).
     groupBoutiques.sort((x, y) => {
+      const xIsMain = !x.patron_id || x.patron_id === x.id;
+      const yIsMain = !y.patron_id || y.patron_id === y.id;
+      if (xIsMain !== yIsMain) return xIsMain ? -1 : 1;
       const tX = x.created_at ? new Date(x.created_at).getTime() : 0;
       const tY = y.created_at ? new Date(y.created_at).getTime() : 0;
       if (tX !== tY) return tX - tY;
@@ -1048,18 +1019,10 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         filleulsFromReferralsTable.forEach((r) => uniqueFilleulIds.add(r.filleul_id));
         item.referrals_count = uniqueFilleulIds.size;
 
-        // Filleuls ayant validé leur 1 AN (donnant droit à +60j de bonus)
+        // Filleuls ayant réellement déclenché leur bonus +60j (hors récompenses en attente Option A)
         const annualFilleulIds = new Set<string>();
         for (const f of filleulsFromBoutiques) {
-          const plan = (f.plan || '').toLowerCase();
-          const amt = Number(f.last_payment_amount) || 0;
-          if (
-            !plan.includes('6mois') &&
-            !plan.includes('3mois') &&
-            !plan.includes('mensuel') &&
-            !plan.includes('prolonge') &&
-            (f.has_paid_annuel || amt === 73000 || amt === 90000 || amt === 33000 || amt === 16500 || plan.includes('annuel'))
-          ) {
+          if (f.referral_bonus_given === true) {
             annualFilleulIds.add(f.id);
           }
         }
@@ -1073,19 +1036,10 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
 
         // Statut Bonus Reçu pour cette boutique elle-même (en tant que filleul)
         if (item.referred_by) {
-          const itemPlan = (item.plan || '').toLowerCase();
-          const itemAmt = Number(item.last_payment_amount) || 0;
-          const isAnnualPayment =
-            Boolean(item.has_paid_annuel) ||
-            (!itemPlan.includes('6mois') &&
-              !itemPlan.includes('3mois') &&
-              !itemPlan.includes('mensuel') &&
-              !itemPlan.includes('prolonge') &&
-              (itemAmt === 73000 || itemAmt === 90000 || itemAmt === 33000 || itemAmt === 16500 || itemPlan.includes('annuel')));
           const isRewardedInTable = centralReferrals.some(
             (r) => r.filleul_id === item.id && (r.status === 'paid' || r.reward_given === true)
           );
-          item.referral_bonus_given = isAnnualPayment || isRewardedInTable;
+          item.referral_bonus_given = isRewardedInTable || Boolean(item.referral_bonus_given);
         } else {
           item.referral_bonus_given = false;
         }
@@ -1263,8 +1217,11 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
 
     try {
       // 1. Tenter par l'API backend sécurisée
+      let apiHandledReferral = false;
+      let apiReferralRes: any = null;
+      let apiUnlockedRes: any = null;
       try {
-        await adminFetch('/api/admin/boutiques/activate', {
+        const res = await adminFetch('/api/admin/boutiques/activate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1274,6 +1231,14 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
             amount,
           }),
         });
+        if (res && res.ok) {
+          const json = await res.json().catch(() => null);
+          if (json && json.success) {
+            apiHandledReferral = Boolean(json.referral_checked);
+            apiReferralRes = json.referral || null;
+            apiUnlockedRes = json.unlocked_pending || null;
+          }
+        }
       } catch {}
 
       const isAnnuel =
@@ -1331,7 +1296,7 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         .update({
           subscription_end_date: expiryDate,
           subscription_end: expiryDate,
-          has_paid_annuel: isAnnuel ? true : Boolean(boutique.has_paid_annuel),
+          ...(isAnnuel ? { has_paid_annuel: true } : {}),
           plan: planCode,
           status: 'active',
           is_active: true,
@@ -1393,12 +1358,19 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
         (!boutique.patron_id || boutique.patron_id === boutique.id);
       if (isMainPatronAccount && isAnnuel) {
         try {
-          const bonusRes = await checkAndGiveReferralBonus({
-            ...boutique,
-            plan: planCode,
-            last_payment_amount: amount,
-            duration_days: durationDays,
-          });
+          const bonusRes = apiHandledReferral
+            ? {
+                success: Boolean(apiReferralRes?.success),
+                pending: Boolean(apiReferralRes?.pending),
+                parrainNom: apiReferralRes?.parrain_nom,
+              }
+            : await checkAndGiveReferralBonus({
+                ...boutique,
+                plan: planCode,
+                last_payment_amount: amount,
+                duration_days: durationDays,
+              });
+
           if (bonusRes.success && bonusRes.parrainNom) {
             setTimeout(() => {
               showToast(
@@ -1406,6 +1378,29 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({ onNavigateTo
                 'success'
               );
             }, 1200);
+          } else if (bonusRes.pending) {
+            setTimeout(() => {
+              showToast(
+                `⏳ Récompense Ambassadeur mise en attente pour ${bonusRes.parrainNom || 'le parrain'} (pas encore en abonnement 1 AN).`,
+                'success'
+              );
+            }, 1200);
+          }
+
+          const unlockRes = apiHandledReferral
+            ? {
+                unlockedCount: Number(apiUnlockedRes?.unlocked_count) || 0,
+                totalBonusDays: Number(apiUnlockedRes?.total_bonus_days) || 0,
+              }
+            : await unlockPendingReferralBonuses(boutique.id);
+
+          if (unlockRes.unlockedCount > 0) {
+            setTimeout(() => {
+              showToast(
+                `🔓 ${unlockRes.unlockedCount} récompense(s) en attente débloquée(s) : +${unlockRes.totalBonusDays} jours offerts à ${boutique.nom_boutique} !`,
+                'success'
+              );
+            }, 1800);
           }
         } catch (bonusErr) {
           console.warn('[SUPER ADMIN] Erreur bonus ambassadeur:', bonusErr);

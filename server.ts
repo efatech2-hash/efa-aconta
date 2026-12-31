@@ -1504,215 +1504,37 @@ app.post('/api/admin/boutiques/activate', requireAdminAuth, async (req: Request,
       });
     } catch (e) {}
 
-    // Règle d'or Parrainage : Bonus +60 jours au PARRAIN SEUL (jamais le filleul : paye 11 mois / 12), 1 seule fois par patron principal, jamais btq_sub_
+    // Règle d'or Parrainage (Source de vérité UNIQUE) : RPC atomiques Postgres
+    let referralChecked = false;
+    let referralResult: any = null;
+    let unlockedPendingResult: any = null;
     if (isAnnuel && boutique_id && !boutique_id.startsWith('btq_sub_')) {
       try {
-        const { data: filleulBtq } = await supabase
-          .from('boutiques')
-          .select('id, patron_id, referred_by, referred_by_code, referral_bonus_given')
-          .eq('id', boutique_id)
-          .maybeSingle();
-
-        const isSecondaryBtq = Boolean(filleulBtq?.patron_id && filleulBtq.patron_id !== boutique_id);
-        if (!isSecondaryBtq && !filleulBtq?.referral_bonus_given) {
-          const { data: parrRows } = await supabase
-            .from('parrainage')
-            .select('id, status, mois_gagnes, date_abo_1an, parrain_id')
-            .eq('filleul_id', boutique_id);
-
-          const alreadyInParrainage =
-            Array.isArray(parrRows) &&
-            parrRows.some(
-              (r: any) =>
-                r.status === 'valide' ||
-                r.status === 'paid' ||
-                Number(r.mois_gagnes) > 0 ||
-                Boolean(r.date_abo_1an)
-            );
-
-          const { data: refRows } = await supabase
-            .from('referrals')
-            .select('id, parrain_id, status, reward_given')
-            .eq('filleul_id', boutique_id);
-
-          const alreadyInReferrals =
-            Array.isArray(refRows) &&
-            refRows.some((r: any) => r.reward_given === true || r.status === 'paid');
-
-          if (!alreadyInParrainage && !alreadyInReferrals) {
-            let parrainId: string | null =
-              (Array.isArray(refRows) && refRows[0]?.parrain_id) ||
-              (Array.isArray(parrRows) && parrRows[0]?.parrain_id) ||
-              null;
-
-            if (!parrainId) {
-              const refCode = (filleulBtq?.referred_by_code || filleulBtq?.referred_by || '').trim().toUpperCase();
-              if (refCode) {
-                const { data: pBtq } = await supabase
-                  .from('boutiques')
-                  .select('id, patron_id')
-                  .or(`referral_code.eq.${refCode},code_parrainage.eq.${refCode}`)
-                  .limit(1)
-                  .maybeSingle();
-                if (pBtq?.id) parrainId = pBtq.patron_id && pBtq.patron_id !== pBtq.id ? pBtq.patron_id : pBtq.id;
-              }
-            }
-
-            if (parrainId && parrainId !== boutique_id) {
-              const rewardNowIso = new Date().toISOString();
-              if (Array.isArray(refRows) && refRows[0]?.id) {
-                await supabase
-                  .from('referrals')
-                  .update({ status: 'paid', reward_given: true, reward_date: rewardNowIso, filleul_plan: plan })
-                  .eq('id', refRows[0].id);
-              }
-              if (Array.isArray(parrRows) && parrRows[0]?.id) {
-                await supabase
-                  .from('parrainage')
-                  .update({ status: 'valide', mois_gagnes: 2, date_abo_1an: rewardNowIso })
-                  .eq('id', parrRows[0].id);
-              }
-
-              // Extension +60 jours pour le PARRAIN SEUL (jamais le filleul), EN CONSERVANT SON PLAN ACTUEL
-              const [{ data: parrainBtq }, { data: parrainPat }] = await Promise.all([
-                supabase
-                  .from('boutiques')
-                  .select('subscription_end, subscription_end_date, plan, last_payment_amount')
-                  .eq('id', parrainId)
-                  .maybeSingle(),
-                supabase
-                  .from('patrons')
-                  .select('subscription_end, subscription_end_date, fin_abonnement, abonnement_expire, plan, forfait, subscription_status, last_payment_amount')
-                  .eq('id', parrainId)
-                  .maybeSingle(),
-              ]);
-
-              const now = new Date();
-              let pBase = now;
-              for (const rawEnd of [
-                parrainBtq?.subscription_end_date,
-                parrainBtq?.subscription_end,
-                parrainPat?.subscription_end_date,
-                parrainPat?.subscription_end,
-                parrainPat?.fin_abonnement,
-                parrainPat?.abonnement_expire,
-              ]) {
-                if (!rawEnd) continue;
-                const d = new Date(rawEnd);
-                if (!isNaN(d.getTime()) && d > pBase) pBase = d;
-              }
-              const pNewEnd = new Date(pBase.getTime() + 60 * 24 * 60 * 60 * 1000).toISOString();
-
-              const planCandidates = [
-                parrainBtq?.plan,
-                parrainPat?.plan,
-                parrainPat?.forfait,
-                parrainPat?.subscription_status,
-              ]
-                .map((v) => (typeof v === 'string' ? v.trim() : ''))
-                .filter(Boolean);
-              const paidPlanCandidate = planCandidates.find((p) => {
-                const low = p.toLowerCase();
-                return low !== 'essai' && low !== 'trial' && low !== 'expired';
-              });
-              const pRawPlan = (paidPlanCandidate || planCandidates[0] || '').toLowerCase();
-              const maxAmt = Math.max(
-                Number(parrainBtq?.last_payment_amount) || 0,
-                Number(parrainPat?.last_payment_amount) || 0
-              );
-
-              const isParrainPopulaireAvance =
-                pRawPlan.includes('populaire_avance') ||
-                pRawPlan.includes('avance') ||
-                pRawPlan.includes('avancé') ||
-                pRawPlan.includes('33000') ||
-                (maxAmt === 33000 && !pRawPlan.includes('pro'));
-              const isParrainPopulaire =
-                !isParrainPopulaireAvance &&
-                (pRawPlan.includes('populaire') ||
-                  pRawPlan.includes('16500') ||
-                  pRawPlan.includes('prolonge') ||
-                  (maxAmt === 16500 && !pRawPlan.includes('pro')));
-              const isParrainPro =
-                !isParrainPopulaireAvance &&
-                !isParrainPopulaire &&
-                (pRawPlan === 'pro' ||
-                  pRawPlan.startsWith('pro_') ||
-                  (pRawPlan.includes('pro') && !pRawPlan.includes('prolonge')) ||
-                  maxAmt >= 50000 ||
-                  maxAmt === 6100);
-
-              const preservedParrainPlan = isParrainPopulaireAvance
-                ? 'populaire_avance'
-                : isParrainPopulaire
-                ? 'populaire'
-                : isParrainPro
-                ? (paidPlanCandidate && paidPlanCandidate.toLowerCase().includes('pro') ? paidPlanCandidate : 'pro')
-                : 'essai';
-              const preservedSubStatus = isParrainPopulaireAvance
-                ? 'populaire_avance'
-                : isParrainPopulaire
-                ? 'populaire'
-                : isParrainPro
-                ? 'pro'
-                : 'trial';
-
-              await supabase
-                .from('boutiques')
-                .update({
-                  subscription_end: pNewEnd,
-                  subscription_end_date: pNewEnd,
-                  plan: preservedParrainPlan,
-                  is_active: true,
-                  status: 'active',
-                  updated_at: rewardNowIso,
-                })
-                .eq('id', parrainId);
-
-              if (isParrainPro || isParrainPopulaireAvance) {
-                await supabase
-                  .from('boutiques')
-                  .update({
-                    subscription_end: pNewEnd,
-                    subscription_end_date: pNewEnd,
-                    plan: preservedParrainPlan,
-                    is_active: true,
-                    status: 'active',
-                    updated_at: rewardNowIso,
-                  })
-                  .eq('patron_id', parrainId);
-              }
-
-              await supabase.from('profiles').update({ subscription_end_date: pNewEnd }).eq('id', parrainId);
-              await supabase
-                .from('patrons')
-                .update({
-                  subscription_end: pNewEnd,
-                  subscription_end_date: pNewEnd,
-                  fin_abonnement: pNewEnd,
-                  abonnement_expire: pNewEnd,
-                  subscription_status: preservedSubStatus,
-                  plan: preservedParrainPlan,
-                  forfait: preservedParrainPlan,
-                  is_active: true,
-                  statut: 'ACTIF',
-                })
-                .eq('id', parrainId);
-
-              // Marquer le filleul sans prolonger sa date d'expiration
-              await supabase
-                .from('boutiques')
-                .update({ has_paid_annuel: true, referral_bonus_given: true, updated_at: rewardNowIso })
-                .eq('id', boutique_id);
-              await supabase
-                .from('patrons')
-                .update({ has_paid_annuel: true, referral_bonus_given: true })
-                .eq('id', boutique_id);
-            }
-          }
+        referralChecked = true;
+        const { data: refData, error: refErr } = await supabase.rpc('reward_referral_bonus', {
+          target_filleul_id: boutique_id,
+        });
+        if (refErr) {
+          console.warn('[Backend] Erreur RPC reward_referral_bonus:', refErr.message);
+        } else {
+          referralResult = typeof refData === 'string' ? JSON.parse(refData) : refData;
         }
       } catch (refEx) {
-        console.warn('[Backend] Erreur reward referral:', refEx);
+        console.warn('[Backend] Exception RPC reward_referral_bonus:', refEx);
+      }
+
+      // Option A : Si ce compte est un parrain qui vient de passer en 1 AN payé, débloquer ses filleuls en attente
+      try {
+        const { data: unlockData, error: unlockErr } = await supabase.rpc('unlock_pending_referral_bonuses', {
+          p_parrain_id: boutique_id,
+        });
+        if (unlockErr) {
+          console.warn('[Backend] Erreur RPC unlock_pending_referral_bonuses:', unlockErr.message);
+        } else {
+          unlockedPendingResult = typeof unlockData === 'string' ? JSON.parse(unlockData) : unlockData;
+        }
+      } catch (unlockEx) {
+        console.warn('[Backend] Exception RPC unlock_pending_referral_bonuses:', unlockEx);
       }
     }
 
@@ -1721,6 +1543,9 @@ app.post('/api/admin/boutiques/activate', requireAdminAuth, async (req: Request,
       message: `Boutique activée pour ${duration_days} jours avec succès`,
       subscription_end: expiryDate,
       amount,
+      referral_checked: referralChecked,
+      referral: referralResult,
+      unlocked_pending: unlockedPendingResult,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });

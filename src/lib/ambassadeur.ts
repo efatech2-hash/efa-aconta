@@ -62,10 +62,22 @@ export function isAnnualPlan(plan?: string | null, amount?: number | null, durat
 
 export interface ReferralBonusResult {
   success: boolean;
+  pending?: boolean;
+  alreadyRewarded?: boolean;
   reason?: string;
   parrainNom?: string;
   parrainCode?: string;
   bonusDays?: number;
+  preservedPlan?: string;
+  parrainNewEnd?: string;
+}
+
+export interface UnlockPendingReferralsResult {
+  success: boolean;
+  unlockedCount: number;
+  totalBonusDays: number;
+  unlockedFilleuls: string[];
+  reason?: string;
 }
 
 export interface PreservedParrainBonusPlan {
@@ -197,7 +209,7 @@ export interface CentralReferralRow {
   id: string;
   parrain_id: string;
   filleul_id: string;
-  status: 'pending' | 'paid';
+  status: 'pending' | 'awaiting_parrain_annual' | 'paid';
   reward_given: boolean;
   parrain_code?: string;
   filleul_code?: string;
@@ -209,12 +221,11 @@ export interface CentralReferralRow {
 }
 
 /**
- * FONCTION CRITIQUE checkAndGiveReferralBonus(filleul)
- * RÈGLE D'OR = 1 AN SEULEMENT :
- * - Le bonus +60 jours (2 mois) est accordé AU PARRAIN SEUL, JAMAIS au filleul (le filleul paye 11 mois au lieu de 12).
- * - 1 filleul = 1 bonus, 1 seule fois.
- * - Vérifie `parrainage` WHERE `filleul_id = patron_principal` : si déjà validé/récompensé, ne redonne pas.
- * - Jamais pour `btq_sub_...` (boutiques secondaires).
+ * FONCTION UNIQUE checkAndGiveReferralBonus(filleul)
+ * Délègue STRICTEMENT au RPC atomique Postgres `reward_referral_bonus(target_filleul_id)`
+ * (verrou FOR UPDATE, index UNIQUE filleul_id, Règle 1 Option A mise en attente si parrain
+ * non abonné 1 an, préservation exacte du forfait du parrain dont populaire_avance,
+ * +60 jours au parrain seul, 1 seule récompense à vie par filleul, 1 seul niveau).
  */
 export async function checkAndGiveReferralBonus(filleul: {
   id: string;
@@ -240,368 +251,126 @@ export async function checkAndGiveReferralBonus(filleul: {
       return { success: false, reason: 'Le bonus parrainage ne s’applique qu’au patron principal (une seule fois)' };
     }
 
-    // 1. Vérifier si le filleul a déjà donné son bonus
+    // 1. Si le filleul a déjà déclenché son bonus, sortie immédiate
     if (filleul.referral_bonus_given === true) {
-      return { success: false, reason: 'Bonus déjà donné pour ce patron filleul' };
+      return { success: false, alreadyRewarded: true, reason: 'Bonus déjà donné pour ce patron filleul' };
     }
 
-    // Vérification préliminaire stricte dans parrainage WHERE filleul_id = mainFilleulId AVANT toute mise à jour
-    let existingParrRowId: string | null = null;
-    try {
-      const { data: existingParrRows } = await supabase
-        .from('parrainage')
-        .select('id, status, mois_gagnes, date_abo_1an')
-        .eq('filleul_id', mainFilleulId);
-
-      if (Array.isArray(existingParrRows) && existingParrRows.length > 0) {
-        const alreadyRewardedParr = existingParrRows.some(
-          (row: any) =>
-            row.status === 'valide' ||
-            row.status === 'paid' ||
-            Number(row.mois_gagnes) > 0 ||
-            Boolean(row.date_abo_1an)
-        );
-        if (alreadyRewardedParr) {
-          return { success: false, reason: 'Bonus déjà donné pour ce patron filleul' };
-        }
-        existingParrRowId = existingParrRows[0].id;
-      }
-    } catch (e) {}
-
-    let existingRefRowId: string | null = null;
-    try {
-      const { data: existingRefRows } = await supabase
-        .from('referrals')
-        .select('id, status, reward_given')
-        .eq('filleul_id', mainFilleulId);
-
-      if (Array.isArray(existingRefRows) && existingRefRows.length > 0) {
-        const alreadyRewardedRef = existingRefRows.some(
-          (row: any) => row.status === 'paid' || row.reward_given === true
-        );
-        if (alreadyRewardedRef) {
-          return { success: false, reason: 'Bonus déjà donné pour ce patron filleul' };
-        }
-        existingRefRowId = existingRefRows[0].id;
-      }
-    } catch (e) {}
-
-    // Récupérer les données à jour du filleul depuis Supabase
-    let referredBy: string | null | undefined = filleul.referred_by;
-    let currentFilleulBonusGiven: boolean | undefined = filleul.referral_bonus_given;
-    let filleulPlan = filleul.plan || filleul.forfait || '';
-    let paymentAmount = filleul.last_payment_amount || filleul.prix || 0;
-
-    try {
-      const { data: dbBoutique } = await supabase
-        .from('boutiques')
-        .select('patron_id, referred_by, referred_by_code, referral_bonus_given, plan, last_payment_amount, subscription_end, subscription_end_date')
-        .eq('id', mainFilleulId)
-        .maybeSingle();
-
-      if (dbBoutique) {
-        if (dbBoutique.patron_id && dbBoutique.patron_id !== mainFilleulId) {
-          return { success: false, reason: 'Les boutiques secondaires ne déclenchent pas de bonus parrainage' };
-        }
-        if (!referredBy) referredBy = dbBoutique.referred_by_code || dbBoutique.referred_by;
-        if (dbBoutique.referral_bonus_given) currentFilleulBonusGiven = true;
-        if (!filleulPlan) filleulPlan = dbBoutique.plan;
-        if (!paymentAmount) paymentAmount = Number(dbBoutique.last_payment_amount) || 0;
-      }
-    } catch (e) {
-      console.warn('[Ambassadeur] Erreur lecture boutique Supabase:', e);
-    }
-
-    try {
-      const { data: dbPatron } = await supabase
-        .from('patrons')
-        .select('referred_by, referral_bonus_given, plan, forfait, last_payment_amount')
-        .eq('id', mainFilleulId)
-        .maybeSingle();
-
-      if (dbPatron) {
-        if (!referredBy) referredBy = dbPatron.referred_by;
-        if (dbPatron.referral_bonus_given) currentFilleulBonusGiven = true;
-        if (!filleulPlan) filleulPlan = dbPatron.plan || dbPatron.forfait;
-      }
-    } catch (e) {}
-
-    if (currentFilleulBonusGiven === true) {
-      return { success: false, reason: 'Bonus déjà accordé' };
-    }
-
-    // 2. Vérifier si le filleul a un parrain
-    if (!referredBy || !referredBy.trim()) {
-      return { success: false, reason: 'Ce filleul n’a pas de parrain (aucun code utilisé)' };
-    }
-
-    const cleanReferredBy = referredBy.trim().toUpperCase();
-
-    // 3. CONDITION OR : Vérifier si le plan est ANNUEL (1 AN — 11 mois payés au lieu de 12)
-    const isAnnual = isAnnualPlan(filleulPlan, paymentAmount, filleul.duration_days);
-    if (!isAnnual) {
+    // 2. Seuls les plans ANNUELS (Populaire 1 an, Populaire Avancé 1 an, Pro 1 an) déclenchent
+    const filleulPlan = filleul.plan || filleul.forfait || '';
+    const paymentAmount = filleul.last_payment_amount || filleul.prix || 0;
+    if (filleulPlan && !isAnnualPlan(filleulPlan, paymentAmount, filleul.duration_days)) {
       return {
         success: false,
         reason: `Plan ${filleulPlan} non éligible - Seul le paiement de 1 AN donne droit au bonus +60 jours au parrain`,
       };
     }
 
-    // 4. Recherche du parrain dans Supabase (boutiques, patrons, profiles)
-    let parrain: any = null;
-    try {
-      const { data: btqParrain } = await supabase
-        .from('boutiques')
-        .select('*')
-        .or(`referral_code.eq.${cleanReferredBy},code_parrainage.eq.${cleanReferredBy}`)
-        .limit(1)
-        .maybeSingle();
-      if (btqParrain) parrain = btqParrain;
-    } catch (e) {}
-
-    if (!parrain) {
-      try {
-        const { data: patronByCode } = await supabase
-          .from('patrons')
-          .select('*')
-          .eq('code_parrainage', cleanReferredBy)
-          .maybeSingle();
-        if (patronByCode) parrain = patronByCode;
-      } catch (e) {}
-    }
-
-    if (!parrain) {
-      try {
-        const { data: patronParrain } = await supabase
-          .from('patrons')
-          .select('*')
-          .eq('referral_code', cleanReferredBy)
-          .maybeSingle();
-        if (patronParrain) parrain = patronParrain;
-      } catch (e) {}
-    }
-
-    if (!parrain) {
-      try {
-        const { data: profileParrain } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('referral_code', cleanReferredBy)
-          .maybeSingle();
-        if (profileParrain) parrain = profileParrain;
-      } catch (e) {}
-    }
-
-    if (!parrain) {
-      return { success: false, reason: `Parrain avec le code ${cleanReferredBy} introuvable` };
-    }
-
-    // Toujours résoudre le patron principal du parrain
-    const mainParrainId = await resolveMainPatronId(parrain.id);
-
-    // Empêcher l'auto-parrainage
-    if (mainParrainId === mainFilleulId) {
-      return { success: false, reason: 'Auto-parrainage interdit' };
-    }
-
-    // 5. CALCUL EXTENSION +60 JOURS (2 MOIS) POUR LE PARRAIN SEUL (jamais le filleul)
-    // Lire BOTH `boutiques` ET `patrons` du patron principal pour préserver le vrai plan et la vraie date max
-    let parrainBtqRow: any = parrain?.nom_boutique ? parrain : null;
-    let parrainPatRow: any = parrain?.abonnement_expire || parrain?.forfait ? parrain : null;
-
-    try {
-      const { data: freshBtq } = await supabase
-        .from('boutiques')
-        .select('*')
-        .eq('id', mainParrainId)
-        .maybeSingle();
-      if (freshBtq) parrainBtqRow = freshBtq;
-    } catch {}
-
-    try {
-      const { data: freshPat } = await supabase
-        .from('patrons')
-        .select('*')
-        .eq('id', mainParrainId)
-        .maybeSingle();
-      if (freshPat) parrainPatRow = freshPat;
-    } catch {}
-
-    const now = new Date();
-    const parrainBonusPlan = computePreservedParrainBonusUpdate({
-      boutiquesRow: parrainBtqRow || parrain,
-      patronsRow: parrainPatRow || parrain,
-      now,
+    // 3. Appel UNIQUE au RPC atomique Postgres (source de vérité unique)
+    const { data, error } = await supabase.rpc('reward_referral_bonus', {
+      target_filleul_id: mainFilleulId,
     });
-    const parrainNewEndIso = parrainBonusPlan.newEndIso;
-    const newReferralsCount = (Number(parrainBtqRow?.referrals_count ?? parrainPatRow?.referrals_count ?? parrain.referrals_count) || 0) + 1;
-    const newBonusDays = (Number(parrainBtqRow?.bonus_days_earned ?? parrainPatRow?.bonus_days_earned ?? parrain.bonus_days_earned) || 0) + 60;
 
-    // 6. METTRE À JOUR SUPABASE (Table centrale referrals + parrainage UNIQUE par filleul_id principal)
-    try {
-      if (existingRefRowId) {
-        await supabase
-          .from('referrals')
-          .update({
-            status: 'paid',
-            reward_given: true,
-            reward_date: now.toISOString(),
-            filleul_plan: filleulPlan,
-          })
-          .eq('id', existingRefRowId);
-      } else {
-        await supabase.from('referrals').upsert({
-          id: 'ref_' + mainFilleulId,
-          parrain_id: mainParrainId,
-          filleul_id: mainFilleulId,
-          status: 'paid',
-          reward_given: true,
-          parrain_code: cleanReferredBy,
-          filleul_code: (filleul as any).referral_code,
-          parrain_nom: parrain.proprietaire || parrain.nom_boutique || parrain.nom || 'Parrain',
-          filleul_nom: filleul.nom_boutique || filleul.nom_personne || filleul.nom || 'Filleul',
-          filleul_plan: filleulPlan,
-          reward_date: now.toISOString(),
-          created_at: now.toISOString(),
-        }, { onConflict: 'id' });
-      }
-
-      // Synchronisation table parrainage : 1 SEULE ligne avec filleul_id = ID DU PATRON PRINCIPAL
-      try {
-        if (existingParrRowId) {
-          await safeSupabaseWrite('parrainage', 'update', {
-            parrain_id: mainParrainId,
-            filleul_id: mainFilleulId,
-            boutique_id: mainFilleulId,
-            status: 'valide',
-            mois_gagnes: 2,
-            date_abo_1an: now.toISOString(),
-          }, { column: 'id', value: existingParrRowId });
-        } else {
-          await safeSupabaseWrite('parrainage', 'upsert', {
-            id: 'parr_' + mainFilleulId,
-            parrain_id: mainParrainId,
-            filleul_id: mainFilleulId,
-            boutique_id: mainFilleulId,
-            filleul_nom: filleul.nom_boutique || filleul.nom_personne || filleul.nom || 'Filleul',
-            lien_code: cleanReferredBy,
-            filleul_phone: '',
-            status: 'valide',
-            mois_gagnes: 2,
-            date_abo_1an: now.toISOString(),
-            date_inscription: now.toISOString(),
-          });
-        }
-      } catch {}
-    } catch (refErr) {
-      console.warn('[Ambassadeur] Update referrals table:', refErr);
+    if (error) {
+      console.error('[Ambassadeur] Erreur RPC reward_referral_bonus:', error);
+      return { success: false, reason: error.message || 'Erreur RPC reward_referral_bonus' };
     }
 
-    // 7. METTRE À JOUR PARRAIN SEUL (+60 JOURS) DANS BOUTIQUES, PROFILES, PATRONS EN PRÉSERVANT SON FORFAIT
-    try {
-      await safeSupabaseWrite('boutiques', 'update', {
-        subscription_end: parrainNewEndIso,
-        subscription_end_date: parrainNewEndIso,
-        plan: parrainBonusPlan.preservedPlan,
-        is_active: true,
-        status: 'active',
-        referrals_count: newReferralsCount,
-        bonus_days_earned: newBonusDays,
-        updated_at: new Date().toISOString(),
-      }, { column: 'id', value: mainParrainId });
+    const res: any = typeof data === 'string' ? JSON.parse(data) : (data || {});
 
-      // Si PRO, propager la nouvelle date d'expiration aux boutiques secondaires du parrain
-      if (parrainBonusPlan.isPro) {
+    if (res.success === true) {
+      // Synchroniser le cache Dexie local si le parrain est présent sur cet appareil
+      if (res.parrain_id && res.parrain_new_end) {
         try {
-          await supabase
-            .from('boutiques')
-            .update({
-              subscription_end: parrainNewEndIso,
-              subscription_end_date: parrainNewEndIso,
-              plan: parrainBonusPlan.preservedPlan,
-              is_active: true,
-              status: 'active',
-              updated_at: new Date().toISOString(),
-            })
-            .eq('patron_id', mainParrainId);
+          const localParrain = await db.patrons.get(res.parrain_id);
+          if (localParrain) {
+            const subStatus = res.preserved_sub_status || localParrain.subscription_status;
+            await db.patrons.update(res.parrain_id, {
+              subscription_end_date: res.parrain_new_end,
+              abonnement_expire: res.parrain_new_end,
+              fin_abonnement: res.parrain_new_end,
+              subscription_status: subStatus,
+              current_plan: subStatus,
+              forfait: res.preserved_plan || localParrain.forfait,
+              isProActive: subStatus === 'pro',
+              statut: 'ACTIF',
+            });
+          }
         } catch {}
       }
-    } catch (e) {}
 
-    try {
-      await supabase
-        .from('profiles')
-        .update({
-          subscription_end_date: parrainNewEndIso,
-        })
-        .eq('id', mainParrainId);
-    } catch (e) {}
+      return {
+        success: true,
+        pending: false,
+        alreadyRewarded: false,
+        parrainNom: res.parrain_nom || 'Parrain',
+        parrainCode: res.parrain_code || undefined,
+        bonusDays: Number(res.bonus_days) || 60,
+        preservedPlan: res.preserved_plan || undefined,
+        parrainNewEnd: res.parrain_new_end || undefined,
+      };
+    }
 
-    try {
-      await safeSupabaseWrite('patrons', 'update', {
-        subscription_end: parrainNewEndIso,
-        subscription_end_date: parrainNewEndIso,
-        fin_abonnement: parrainNewEndIso,
-        abonnement_expire: parrainNewEndIso,
-        subscription_status: parrainBonusPlan.preservedSubStatus,
-        plan: parrainBonusPlan.preservedPlan,
-        forfait: parrainBonusPlan.preservedPlan,
-        referrals_count: newReferralsCount,
-        bonus_days_earned: newBonusDays,
-        is_active: true,
-        statut: 'ACTIF',
-      }, { column: 'id', value: mainParrainId });
-    } catch (e) {}
-
-    // Synchroniser aussi le cache Dexie local si le parrain est connecté sur cet appareil
-    try {
-      const localParrain = await db.patrons.get(mainParrainId);
-      if (localParrain) {
-        await db.patrons.update(mainParrainId, {
-          subscription_end_date: parrainNewEndIso,
-          abonnement_expire: parrainNewEndIso,
-          fin_abonnement: parrainNewEndIso,
-          subscription_status: parrainBonusPlan.preservedSubStatus,
-          current_plan: parrainBonusPlan.preservedSubStatus,
-          forfait: parrainBonusPlan.preservedPlan,
-          isProActive: parrainBonusPlan.isPro,
-          statut: 'ACTIF',
-        });
-      }
-    } catch {}
-
-    // 8. MARQUER LE FILLEUL COMME AYANT DÉJÀ DÉCLENCHÉ SON BONUS (SANS PROLONGER SA DATE DE FIN !)
-    // Le filleul paye 11 mois au lieu de 12 — le bonus +60 jours va au PARRAIN SEUL.
-    try {
-      await supabase
-        .from('boutiques')
-        .update({
-          has_paid_annuel: true,
-          referral_bonus_given: true,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', mainFilleulId);
-    } catch (e) {}
-
-    try {
-      await supabase
-        .from('patrons')
-        .update({
-          referral_bonus_given: true,
-          has_paid_annuel: true,
-        } as any)
-        .eq('id', mainFilleulId);
-    } catch (e) {}
-
-    const parrainNom = parrain.proprietaire || parrain.nom_boutique || parrain.nom || 'Parrain';
     return {
-      success: true,
-      parrainNom,
-      parrainCode: cleanReferredBy,
-      bonusDays: 60,
+      success: false,
+      pending: Boolean(res.pending),
+      alreadyRewarded: Boolean(res.already_rewarded),
+      parrainNom: res.parrain_nom || undefined,
+      parrainCode: res.parrain_code || undefined,
+      reason: res.reason || res.error || 'Bonus parrainage non déclenché',
     };
   } catch (error: any) {
     console.error('[Ambassadeur] Erreur checkAndGiveReferralBonus:', error);
     return { success: false, reason: error?.message || 'Erreur inattendue' };
+  }
+}
+
+/**
+ * Débloque automatiquement les récompenses en attente (Option A) dès qu'un parrain
+ * passe lui-même en abonnement 1 AN payé (Populaire 1 an, Populaire Avancé 1 an, Pro 1 an).
+ */
+export async function unlockPendingReferralBonuses(parrainId: string): Promise<UnlockPendingReferralsResult> {
+  try {
+    if (!parrainId || parrainId.startsWith('btq_sub_')) {
+      return { success: false, unlockedCount: 0, totalBonusDays: 0, unlockedFilleuls: [] };
+    }
+    const mainParrainId = await resolveMainPatronId(parrainId);
+    if (!mainParrainId || mainParrainId.startsWith('btq_sub_')) {
+      return { success: false, unlockedCount: 0, totalBonusDays: 0, unlockedFilleuls: [] };
+    }
+
+    const { data, error } = await supabase.rpc('unlock_pending_referral_bonuses', {
+      p_parrain_id: mainParrainId,
+    });
+
+    if (error) {
+      console.warn('[Ambassadeur] Erreur RPC unlock_pending_referral_bonuses:', error);
+      return {
+        success: false,
+        unlockedCount: 0,
+        totalBonusDays: 0,
+        unlockedFilleuls: [],
+        reason: error.message,
+      };
+    }
+
+    const res: any = typeof data === 'string' ? JSON.parse(data) : (data || {});
+    return {
+      success: Boolean(res.success),
+      unlockedCount: Number(res.unlocked_count) || 0,
+      totalBonusDays: Number(res.total_bonus_days) || 0,
+      unlockedFilleuls: Array.isArray(res.unlocked_filleuls) ? res.unlocked_filleuls : [],
+      reason: res.reason,
+    };
+  } catch (err: any) {
+    console.warn('[Ambassadeur] Exception unlockPendingReferralBonuses:', err);
+    return {
+      success: false,
+      unlockedCount: 0,
+      totalBonusDays: 0,
+      unlockedFilleuls: [],
+      reason: err?.message,
+    };
   }
 }
 
@@ -661,7 +430,7 @@ export async function getReferralsListCentral(): Promise<CentralReferralRow[]> {
               filleul_id: p.filleul_id || p.id,
               parrain_code: p.lien_code,
               filleul_nom: p.filleul_nom || 'Filleul',
-              status: p.status === 'valide' ? 'paid' : 'pending',
+              status: p.status === 'valide' ? 'paid' : p.status === 'en_attente_parrain' ? 'awaiting_parrain_annual' : 'pending',
               reward_given: p.status === 'valide',
               created_at: p.date_inscription || new Date().toISOString(),
               reward_date: p.date_abo_1an,
@@ -686,8 +455,14 @@ export interface FilleulInfo {
   telephone?: string;
   created_at?: string;
   plan: string;
-  statutText: 'Essai' | 'Payé 30j (non éligible)' | 'Payé 6 mois (non éligible)' | 'Payé 1 AN (Bonus +60j donné ✅)';
+  statutText:
+    | 'Essai'
+    | 'Payé 30j (non éligible)'
+    | 'Payé 6 mois (non éligible)'
+    | 'Payé 1 AN (En attente du parrain ⏳)'
+    | 'Payé 1 AN (Bonus +60j donné ✅)';
   isBonusAwarded: boolean;
+  isPendingAnnualReward?: boolean;
 }
 
 /**
@@ -725,15 +500,21 @@ export async function getFilleulsForParrain(
           if (parrainId && fid === parrainId) continue;
           visitedIds.add(fid);
           const isBonus = p.status === 'valide' || p.status === 'paid';
+          const isPendingAnnual = !isBonus && p.status === 'en_attente_parrain';
           results.push({
             id: fid,
             nom: p.filleul_nom || 'Commerçante',
             nom_boutique: p.filleul_nom || 'Boutique',
             telephone: p.filleul_phone || '',
             created_at: p.date_inscription || p.date_parrainage || p.created_at,
-            plan: isBonus ? 'pro_annuel' : 'essai',
-            statutText: isBonus ? 'Payé 1 AN (Bonus +60j donné ✅)' : 'Essai',
+            plan: isBonus ? 'annuel' : isPendingAnnual ? 'annuel_attente' : 'essai',
+            statutText: isBonus
+              ? 'Payé 1 AN (Bonus +60j donné ✅)'
+              : isPendingAnnual
+              ? 'Payé 1 AN (En attente du parrain ⏳)'
+              : 'Essai',
             isBonusAwarded: isBonus,
+            isPendingAnnualReward: isPendingAnnual,
           });
         }
       }
@@ -759,6 +540,7 @@ export async function getFilleulsForParrain(
           if (!r.filleul_id || visitedIds.has(r.filleul_id)) continue;
           visitedIds.add(r.filleul_id);
           const isBonus = r.status === 'paid' || r.reward_given === true;
+          const isPendingAnnual = !isBonus && r.status === 'awaiting_parrain_annual';
           results.push({
             id: r.filleul_id,
             nom: r.filleul_nom || 'Commerçante',
@@ -766,8 +548,13 @@ export async function getFilleulsForParrain(
             telephone: '',
             created_at: r.created_at,
             plan: r.filleul_plan || 'essai',
-            statutText: isBonus ? 'Payé 1 AN (Bonus +60j donné ✅)' : 'Essai',
+            statutText: isBonus
+              ? 'Payé 1 AN (Bonus +60j donné ✅)'
+              : isPendingAnnual
+              ? 'Payé 1 AN (En attente du parrain ⏳)'
+              : 'Essai',
             isBonusAwarded: isBonus,
+            isPendingAnnualReward: isPendingAnnual,
           });
         }
       }
@@ -815,18 +602,28 @@ export async function getFilleulsForParrain(
   return results;
 }
 
-function classifyFilleul(p: any): FilleulInfo {
+export function classifyFilleul(p: any): FilleulInfo {
   const plan = (p.plan || p.forfait || 'essai').toLowerCase();
   const amount = Number(p.last_payment_amount) || Number(p.prix) || 0;
-  const bonusGiven = p.referral_bonus_given === true || p.has_paid_annuel === true;
+  const bonusGiven = p.referral_bonus_given === true;
+  const hasPaidAnnual = p.has_paid_annuel === true || isAnnualPlan(plan, amount);
 
   let statutText: FilleulInfo['statutText'] = 'Essai';
 
-  if (bonusGiven || isAnnualPlan(plan, amount)) {
+  if (bonusGiven) {
     statutText = 'Payé 1 AN (Bonus +60j donné ✅)';
-  } else if (plan === 'pro_6mois' || amount === 50000) {
+  } else if (hasPaidAnnual) {
+    statutText = 'Payé 1 AN (En attente du parrain ⏳)';
+  } else if (plan === 'pro_6mois' || plan.includes('6mois') || amount === 50000) {
     statutText = 'Payé 6 mois (non éligible)';
-  } else if (plan === 'mensuel_30j' || plan === 'prolonge' || amount === 1500) {
+  } else if (
+    plan.includes('mensuel') ||
+    plan === 'mensuel_30j' ||
+    plan === 'prolonge' ||
+    amount === 1500 ||
+    amount === 3000 ||
+    amount === 6100
+  ) {
     statutText = 'Payé 30j (non éligible)';
   } else {
     statutText = 'Essai';
@@ -840,6 +637,7 @@ function classifyFilleul(p: any): FilleulInfo {
     created_at: p.created_at,
     plan,
     statutText,
-    isBonusAwarded: statutText.startsWith('Payé 1 AN'),
+    isBonusAwarded: bonusGiven,
+    isPendingAnnualReward: !bonusGiven && hasPaidAnnual,
   };
 }

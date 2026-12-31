@@ -39,7 +39,7 @@ import { HistoriqueScreen } from './components/HistoriqueScreen';
 import { SubscriptionModal } from './components/SubscriptionModal';
 import { PinLockScreen } from './components/PinLockScreen';
 import { logAction } from './lib/historique';
-import { isSubscriptionExpired, syncEmployeesSubscription, isBoutiquePro, checkCanAddProduct } from './lib/checkLimits';
+import { isSubscriptionExpired, syncEmployeesSubscription, isBoutiquePro, checkCanAddProduct, getEffectivePlanSync, getLimites } from './lib/checkLimits';
 import { speakFrench } from './lib/speech';
 import { normalizeEmployeRole, isCaissierRole, isGerantRole, round2, formatMontantExactFr } from './lib/accord';
 import { checkCaissePourDepense } from './lib/caisse';
@@ -79,6 +79,8 @@ import {
   canUseMultiBoutique,
   getOwnerStores,
   getMainStoreId,
+  partitionStoresByPlanLimit,
+  isStoreAllowedByPlan,
   getDeviceStoreInfo,
   setDeviceStore,
   clearDeviceStore,
@@ -408,40 +410,53 @@ export default function App() {
       const shouldSyncBoutiqueMeta =
         shouldSyncRemote && (!isTargetedSync || Boolean(requestedTables?.has('boutiques')));
 
+      let bDataRecord: any = null;
+      let isConfirmedRemoteMain = false;
+
       if (shouldSyncBoutiqueMeta && typeof navigator !== 'undefined' && navigator.onLine) {
         try {
           // RÈGLE : Ne vérifie JAMAIS subscription_status dans patrons, elle est toujours à trial.
           // Le vrai PRO est dans boutiques : plan (pro, pro_annuel, populaire) + status = active + subscription_end_date.
           // Quand on se connecte, lis boutiques WHERE id = boutique active, si plan != trial et status = active, affiche PRO.
-          let bDataRecord: any = null;
 
+          // ISOLATION STRICTE : Lecture UNIQUEMENT par ID exact de la boutique active.
+          // JAMAIS de repli par téléphone ou nom de boutique (risque de fusion entre comptes).
           const { data: bData } = await withTimeout(
             supabase.from('boutiques').select('*').eq('id', currentBoutiqueId).limit(1).maybeSingle(),
             4000
           );
-          if (bData) {
+          if (bData && bData.id === currentBoutiqueId) {
             bDataRecord = bData;
-          } else {
-            // Recherche par téléphone ou nom dans boutiques
-            const searchPhone = currentPatron?.telephone;
-            const searchNom = currentPatron?.nom_boutique;
-            if (searchPhone || searchNom) {
-              const orCond = [
-                searchPhone ? `telephone.eq.${searchPhone}` : null,
-                searchNom ? `nom_boutique.ilike.%${searchNom}%` : null,
-              ].filter(Boolean).join(',');
-              const { data: bAlt } = await supabase.from('boutiques').select('*').or(orCond).limit(1).maybeSingle();
-              if (bAlt) bDataRecord = bAlt;
-            }
           }
 
           // Rechargement direct depuis Supabase à chaque ouverture (patrons + boutiques, jamais cache local seul)
-          const mainIdCandidate =
-            bDataRecord?.patron_id ||
-            currentPatron?.parentId ||
-            currentPatron?.ownerId ||
-            (currentPatron as any)?.patron_id ||
-            currentBoutiqueId;
+          // Si Supabase confirme patron_id === currentBoutiqueId (ou absent), cette boutique est PRINCIPALE indépendante.
+          isConfirmedRemoteMain =
+            Boolean(bDataRecord) &&
+            (!bDataRecord.patron_id || bDataRecord.patron_id === currentBoutiqueId);
+          if (isConfirmedRemoteMain && currentPatron) {
+            const wasPoisoned =
+              currentPatron.type === 'SUB' ||
+              (currentPatron.parentId && currentPatron.parentId !== currentBoutiqueId) ||
+              (currentPatron.ownerId && currentPatron.ownerId !== currentBoutiqueId) ||
+              ((currentPatron as any).patron_id && (currentPatron as any).patron_id !== currentBoutiqueId);
+            if (wasPoisoned) {
+              currentPatron.type = 'MAIN';
+              currentPatron.parentId = null;
+              currentPatron.ownerId = currentBoutiqueId;
+              currentPatron.patron_id = currentBoutiqueId;
+              currentPatron.isSubOfPro = false;
+              currentPatron.subBadgeText = undefined;
+              await db.patrons.put(currentPatron);
+            }
+          }
+          const mainIdCandidate = isConfirmedRemoteMain
+            ? currentBoutiqueId
+            : (bDataRecord?.patron_id ||
+              currentPatron?.parentId ||
+              currentPatron?.ownerId ||
+              (currentPatron as any)?.patron_id ||
+              currentBoutiqueId);
 
           let remotePatron: any = null;
           try {
@@ -856,94 +871,75 @@ export default function App() {
             );
 
             if (shouldSyncBoutiqueMeta) {
-            const patronOwnerId = currentPatron.parentId || (currentPatron as any).patron_id;
-            if (!isReferredShop && patronOwnerId && patronOwnerId !== currentPatron.id) {
-              const { data: parentBtq } = await supabase
-                .from('boutiques')
-                .select('*')
-                .eq('id', patronOwnerId)
-                .maybeSingle();
-              const pParentPlan = (parentBtq?.plan || '').toLowerCase().trim();
-              const isParentBtqPopAvance =
-                Boolean(parentBtq) &&
-                (pParentPlan.includes('populaire_avance') ||
-                  pParentPlan.includes('avance') ||
-                  pParentPlan.includes('avancé') ||
-                  pParentPlan.includes('33000') ||
-                  Number(parentBtq?.last_payment_amount) === 33000);
-              const isParentBtqPro =
-                Boolean(parentBtq) &&
-                !isParentBtqPopAvance &&
-                !pParentPlan.includes('populaire') &&
-                !pParentPlan.includes('prolonge') &&
-                !pParentPlan.includes('16500') &&
-                (pParentPlan === 'pro' ||
-                  pParentPlan.startsWith('pro_') ||
-                  Number(parentBtq?.last_payment_amount) >= 50000 ||
-                  Number(parentBtq?.last_payment_amount) === 6100 ||
-                  isProActive(parentBtq as any));
-              if ((isParentBtqPro || isParentBtqPopAvance) && parentBtq) {
-                currentPatron.subscription_status = isParentBtqPro ? 'pro' : 'populaire_avance';
-                currentPatron.current_plan = isParentBtqPro ? 'pro' : 'populaire_avance';
-                currentPatron.forfait = isParentBtqPro ? parentBtq.plan || 'pro' : 'populaire_avance';
-                currentPatron.isProActive = isParentBtqPro;
-                currentPatron.type = 'SUB';
-                currentPatron.parentId = patronOwnerId;
-                currentPatron.isSubOfPro = isParentBtqPro;
-                currentPatron.subBadgeText = isParentBtqPro
-                  ? 'PRO - Incluse dans Principale'
-                  : 'Populaire Avancé - Incluse dans Principale';
-                currentPatron.subscription_end_date = parentBtq.subscription_end_date || parentBtq.subscription_end;
-                currentPatron.abonnement_expire = parentBtq.subscription_end_date || parentBtq.subscription_end;
-                currentPatron.has_paid_annuel = Boolean(parentBtq.has_paid_annuel);
-                currentPatron.statut = 'ACTIF';
-                await db.patrons.put(currentPatron);
-              }
-            } else if (!isReferredShop && currentPatron.telephone) {
-              const { data: siblings } = await supabase
-                .from('boutiques')
-                .select('*')
-                .or(`telephone.eq.${currentPatron.telephone},whatsapp_number.eq.${currentPatron.telephone}`)
-                .order('created_at', { ascending: true });
-              if (siblings && siblings.length > 1) {
-                const mainSibling = siblings[0];
-                const sibPlan = (mainSibling.plan || '').toLowerCase().trim();
-                const isMainPopAvance =
-                  sibPlan.includes('populaire_avance') ||
-                  sibPlan.includes('avance') ||
-                  sibPlan.includes('avancé') ||
-                  sibPlan.includes('33000') ||
-                  Number(mainSibling.last_payment_amount) === 33000;
-                const isMainPro =
-                  !isMainPopAvance &&
-                  !sibPlan.includes('populaire') &&
-                  !sibPlan.includes('prolonge') &&
-                  !sibPlan.includes('16500') &&
-                  (sibPlan === 'pro' ||
-                    sibPlan.startsWith('pro_') ||
-                    Number(mainSibling.last_payment_amount) >= 50000 ||
-                    Number(mainSibling.last_payment_amount) === 6100);
-                if ((isMainPro || isMainPopAvance) && mainSibling.id !== currentPatron.id) {
-                  currentPatron.subscription_status = isMainPro ? 'pro' : 'populaire_avance';
-                  currentPatron.current_plan = isMainPro ? 'pro' : 'populaire_avance';
-                  currentPatron.forfait = isMainPro ? mainSibling.plan || 'pro' : 'populaire_avance';
-                  currentPatron.isProActive = isMainPro;
+              // Seules les vraies sous-boutiques (avec patron_id explicite != id propre) héritent du parent.
+              // JAMAIS de rattachement automatique par téléphone / WhatsApp !
+              const patronOwnerId =
+                (bDataRecord?.patron_id && bDataRecord.patron_id !== currentBoutiqueId
+                  ? bDataRecord.patron_id
+                  : null) ||
+                (!isConfirmedRemoteMain && currentPatron.parentId && currentPatron.parentId !== currentPatron.id
+                  ? currentPatron.parentId
+                  : null) ||
+                (!isConfirmedRemoteMain && (currentPatron as any).patron_id && (currentPatron as any).patron_id !== currentPatron.id
+                  ? (currentPatron as any).patron_id
+                  : null);
+
+              if (!isReferredShop && patronOwnerId && patronOwnerId !== currentPatron.id) {
+                const { data: parentBtq } = await supabase
+                  .from('boutiques')
+                  .select('*')
+                  .eq('id', patronOwnerId)
+                  .maybeSingle();
+                if (parentBtq) {
+                  const pParentPlan = (parentBtq.plan || '').toLowerCase().trim();
+                  const isParentBtqPopAvance =
+                    pParentPlan.includes('populaire_avance') ||
+                    pParentPlan.includes('avance') ||
+                    pParentPlan.includes('avancé') ||
+                    pParentPlan.includes('33000') ||
+                    (Number(parentBtq.last_payment_amount) === 33000 && !pParentPlan.includes('pro'));
+                  const isParentBtqPop =
+                    !isParentBtqPopAvance &&
+                    (pParentPlan === 'populaire' ||
+                      pParentPlan.includes('populaire') ||
+                      pParentPlan.includes('16500') ||
+                      pParentPlan.includes('prolonge'));
+                  const isParentBtqPro =
+                    !isParentBtqPopAvance &&
+                    !isParentBtqPop &&
+                    (pParentPlan === 'pro' ||
+                      pParentPlan.startsWith('pro_') ||
+                      (pParentPlan.includes('pro') && !pParentPlan.includes('prolonge')) ||
+                      Number(parentBtq.last_payment_amount) >= 50000 ||
+                      Number(parentBtq.last_payment_amount) === 73000 ||
+                      Number(parentBtq.last_payment_amount) === 6100);
+                  const inheritedPlan = isParentBtqPro
+                    ? 'pro'
+                    : isParentBtqPopAvance
+                    ? 'populaire_avance'
+                    : isParentBtqPop
+                    ? 'populaire'
+                    : 'trial';
+                  currentPatron.subscription_status = inheritedPlan;
+                  currentPatron.current_plan = inheritedPlan;
+                  currentPatron.forfait = isParentBtqPro ? parentBtq.plan || 'pro' : inheritedPlan;
+                  currentPatron.isProActive = isParentBtqPro;
                   currentPatron.type = 'SUB';
-                  currentPatron.parentId = mainSibling.id;
-                  currentPatron.ownerId = mainSibling.id;
-                  currentPatron.patron_id = mainSibling.id;
-                  currentPatron.isSubOfPro = isMainPro;
-                  currentPatron.subBadgeText = isMainPro
+                  currentPatron.parentId = patronOwnerId;
+                  currentPatron.ownerId = patronOwnerId;
+                  currentPatron.patron_id = patronOwnerId;
+                  currentPatron.isSubOfPro = isParentBtqPro;
+                  currentPatron.subBadgeText = isParentBtqPro
                     ? 'PRO - Incluse dans Principale'
-                    : 'Populaire Avancé - Incluse dans Principale';
-                  currentPatron.subscription_end_date = mainSibling.subscription_end_date || mainSibling.subscription_end;
-                  currentPatron.abonnement_expire = mainSibling.subscription_end_date || mainSibling.subscription_end;
-                  currentPatron.has_paid_annuel = Boolean(mainSibling.has_paid_annuel);
-                  currentPatron.statut = 'ACTIF';
+                    : isParentBtqPopAvance
+                    ? 'Populaire Avancé - Incluse dans Principale'
+                    : undefined;
+                  currentPatron.subscription_end_date = parentBtq.subscription_end_date || parentBtq.subscription_end;
+                  currentPatron.abonnement_expire = parentBtq.subscription_end_date || parentBtq.subscription_end;
+                  currentPatron.has_paid_annuel = Boolean(parentBtq.has_paid_annuel);
                   await db.patrons.put(currentPatron);
                 }
               }
-            }
             }
 
             const resolvedMainPatronId = getMainStoreId(currentPatron);
@@ -952,8 +948,11 @@ export default function App() {
               : `boutique_id.eq.${currentPatron.id},and(boutique_id.is.null,patron_id.eq.${currentPatron.id})`;
 
             const wantTable = (t: string) => !isTargetedSync || Boolean(requestedTables?.has(t));
+            const isCurrentSubStore =
+              currentPatron.type === 'SUB' ||
+              Boolean(currentPatron.parentId && currentPatron.parentId !== currentPatron.id);
             const wantStores =
-              shouldSyncBoutiqueMeta && canUseMultiBoutique(currentPatron);
+              shouldSyncBoutiqueMeta && (canUseMultiBoutique(currentPatron) || isCurrentSubStore);
             const emptyRes = Promise.resolve({ data: null, error: null } as any);
 
             // Exécution parallèle ciblée (ne télécharge QUE les tables modifiées en Realtime / actions)
@@ -1190,10 +1189,16 @@ export default function App() {
               setOwnerStores(stores);
               const currentDev = getDeviceStoreInfo();
               setDeviceStoreInfo(currentDev);
+              const effMaxStores = getLimites(getEffectivePlanSync(currentPatron)).maxBoutiques;
+              const { allowedStores: visibleStores } = partitionStoresByPlanLimit(
+                stores,
+                effMaxStores,
+                resolvedMainPatronId
+              );
               if (
                 currentUserRef.current?.role === 'patron' &&
-                isProActive(currentPatron) &&
-                stores.length > 1 &&
+                canUseMultiBoutique(currentPatron) &&
+                visibleStores.length > 1 &&
                 !currentDev.storeId
               ) {
                 setIsDeviceChangeMode(false);
@@ -2018,6 +2023,89 @@ export default function App() {
     );
   }
 
+  // DESCENTE DE FORFAIT : si cet appareil est sur une sous-boutique dépassant la limite du forfait actif
+  // (ex: Pro 4 boutiques -> Populaire Avancé 2 boutiques, ou -> Populaire/Essai 1 boutique),
+  // on bloque l'accès à cette boutique SANS JAMAIS supprimer ses données.
+  const currentMainStoreId = getMainStoreId(patron);
+  const currentPlanMaxBoutiques = getLimites(getEffectivePlanSync(patron)).maxBoutiques;
+  const { allowedStores: visibleOwnerStores } = partitionStoresByPlanLimit(
+    ownerStores.length > 0 ? ownerStores : [patron],
+    currentPlanMaxBoutiques,
+    currentMainStoreId
+  );
+  const isCurrentStoreHiddenByPlan =
+    ownerStores.length > 0 &&
+    patron.id !== currentMainStoreId &&
+    !isStoreAllowedByPlan(patron.id, ownerStores, currentPlanMaxBoutiques, currentMainStoreId);
+
+  if (isCurrentStoreHiddenByPlan) {
+    const mainStoreRecord = ownerStores.find((s) => s.id === currentMainStoreId);
+    const mainStoreName = mainStoreRecord?.nom_boutique || 'Boutique principale';
+    return (
+      <div className="min-h-[100dvh] w-full bg-gradient-to-br from-[#F8FAFC] via-[#FFFBEB] to-[#EFF6FF] flex items-center justify-center p-4 select-none">
+        <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border-2 border-amber-300 p-6 sm:p-8 text-center space-y-5">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shadow-inner">
+            <Lock className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900">
+              Boutique masquée suite au changement de forfait
+            </h1>
+            <p className="text-sm font-semibold text-slate-600 leading-relaxed">
+              Votre forfait actuel autorise {currentPlanMaxBoutiques} boutique{currentPlanMaxBoutiques > 1 ? 's' : ''}.
+              La boutique « {patron.nom_boutique || patron.id} » est temporairement masquée et bloquée.
+            </p>
+            <p className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-2xl p-3">
+              Toutes vos données (ventes, stocks, crédits, employés) sont conservées en sécurité et seront immédiatement réactivées si vous passez à un forfait supérieur.
+            </p>
+          </div>
+          <div className="space-y-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setDeviceStore(currentMainStoreId, mainStoreName);
+                setDeviceStoreInfo(getDeviceStoreInfo());
+                localStorage.setItem('currentBoutiqueId', currentMainStoreId);
+                setProducts([]);
+                setEmployes([]);
+                loadDatabase({ force: true });
+                setActiveTab('home');
+              }}
+              className="w-full py-3 px-4 rounded-2xl bg-[#6C5CE7] hover:bg-[#5b4cc4] text-white font-black text-sm shadow-md transition cursor-pointer"
+            >
+              Revenir à {mainStoreName}
+            </button>
+            {currentUser?.role === 'patron' && (
+              <button
+                type="button"
+                onClick={() => handleOpenSubscriptionModal('pro', 'Réactivez toutes vos boutiques sans perte de données')}
+                className="w-full py-3 px-4 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-black text-sm shadow-sm transition cursor-pointer"
+              >
+                Voir les forfaits
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => loadDatabase({ force: true })}
+              className="w-full py-3 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm flex items-center justify-center gap-2 shadow-sm transition cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4 shrink-0" />
+              <span>Vérifier à nouveau</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full py-3 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span>Changer de boutique / Déconnexion</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (isPinLocked && !getIsPickingPhoto()) {
     return (
       <>
@@ -2152,7 +2240,21 @@ export default function App() {
               patron={patron}
               onBack={() => setActiveTab('home')}
               onSelectStoreToView={(storeId) => {
-                const targetStore = ownerStores.find((s) => s.id === storeId);
+                if (
+                  !isStoreAllowedByPlan(
+                    storeId,
+                    ownerStores,
+                    currentPlanMaxBoutiques,
+                    currentMainStoreId
+                  )
+                ) {
+                  handleOpenSubscriptionModal(
+                    'pro',
+                    'Cette boutique est masquée par votre forfait actuel. Passez à un forfait supérieur pour y accéder sans perte de données.'
+                  );
+                  return;
+                }
+                const targetStore = visibleOwnerStores.find((s) => s.id === storeId);
                 if (targetStore) {
                   setDeviceStore(targetStore.id, targetStore.nom_boutique);
                   setDeviceStoreInfo(getDeviceStoreInfo());
@@ -2221,7 +2323,7 @@ export default function App() {
           <DeviceStoreSelectModal
             isOpen={isDeviceSelectModalOpen}
             patron={patron}
-            stores={ownerStores.length > 0 ? ownerStores : [patron]}
+            stores={visibleOwnerStores.length > 0 ? visibleOwnerStores : [patron]}
             currentDeviceStoreId={deviceStoreInfo.storeId}
             isChangeMode={isDeviceChangeMode}
             onSelectStore={(selected) => {

@@ -83,7 +83,7 @@ export async function isPatronGloballyPro(patron?: Patron | null): Promise<boole
   try {
     const mainStoreId = getMainStoreId(patron);
     if (typeof navigator !== 'undefined' && navigator.onLine) {
-      const orFilter = `id.eq.${mainStoreId},patron_id.eq.${mainStoreId}${patron.telephone ? `,telephone.eq.${patron.telephone}` : ''}`;
+      const orFilter = `id.eq.${mainStoreId},patron_id.eq.${mainStoreId}`;
       const { data: btqs } = await supabase
         .from('boutiques')
         .select('id, plan, status, statut, last_payment_amount')
@@ -113,8 +113,76 @@ export function getMainStoreId(patron: Patron): string {
 }
 
 /**
+ * Trie de façon déterministe les boutiques d'un même propriétaire :
+ * 1) Boutique principale en premier (id === mainStoreId ou type MAIN / sans parentId)
+ * 2) Puis sous-boutiques par date de création la plus ancienne (created_at croissant)
+ * 3) Puis par id pour stabilité totale
+ */
+export function sortOwnerStoresDeterministically(
+  stores: Patron[],
+  mainStoreId?: string
+): Patron[] {
+  return [...stores].sort((a, b) => {
+    const aIsMain = mainStoreId
+      ? a.id === mainStoreId
+      : a.type === 'MAIN' || (!a.parentId && (!(a as any).patron_id || (a as any).patron_id === a.id));
+    const bIsMain = mainStoreId
+      ? b.id === mainStoreId
+      : b.type === 'MAIN' || (!b.parentId && (!(b as any).patron_id || (b as any).patron_id === b.id));
+    if (aIsMain !== bIsMain) return aIsMain ? -1 : 1;
+
+    const rawDateA = a.created_at || a.date_inscription || '';
+    const rawDateB = b.created_at || b.date_inscription || '';
+    const tA = rawDateA ? new Date(rawDateA).getTime() : Number.MAX_SAFE_INTEGER;
+    const tB = rawDateB ? new Date(rawDateB).getTime() : Number.MAX_SAFE_INTEGER;
+    const safeA = Number.isFinite(tA) ? tA : Number.MAX_SAFE_INTEGER;
+    const safeB = Number.isFinite(tB) ? tB : Number.MAX_SAFE_INTEGER;
+    if (safeA !== safeB) return safeA - safeB;
+
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+}
+
+/**
+ * Applique la limite de boutiques du forfait actif SANS JAMAIS SUPPRIMER DE DONNÉES.
+ * En cas de descente de forfait (ex: Pro 4 -> Populaire Avancé 2, ou -> Populaire/Essai 1) :
+ * - `allowedStores` contient uniquement la boutique principale + les plus anciennes autorisées.
+ * - `hiddenStores` contient les boutiques en surplus (masquées et bloquées, données 100% conservées).
+ */
+export function partitionStoresByPlanLimit(
+  stores: Patron[],
+  maxBoutiques: number,
+  mainStoreId?: string
+): { allowedStores: Patron[]; hiddenStores: Patron[]; sortedStores: Patron[] } {
+  const sortedStores = sortOwnerStoresDeterministically(stores, mainStoreId);
+  const effectiveMax = Math.max(1, Number.isFinite(maxBoutiques) ? Math.floor(maxBoutiques) : 1);
+  return {
+    allowedStores: sortedStores.slice(0, effectiveMax),
+    hiddenStores: sortedStores.slice(effectiveMax),
+    sortedStores,
+  };
+}
+
+/**
+ * Vérifie si une boutique précise fait partie des boutiques autorisées par le forfait actif.
+ */
+export function isStoreAllowedByPlan(
+  storeId: string,
+  allStores: Patron[],
+  maxBoutiques: number,
+  mainStoreId?: string
+): boolean {
+  if (!storeId) return false;
+  if (mainStoreId && storeId === mainStoreId) return true;
+  if (!allStores || allStores.length === 0) return true;
+  const { allowedStores } = partitionStoresByPlanLimit(allStores, maxBoutiques, mainStoreId);
+  return allowedStores.some((s) => s.id === storeId);
+}
+
+/**
  * Récupère toutes les boutiques d'un propriétaire (Principale + Sous-boutiques)
- * Synchronisation 100% Supabase
+ * Filtrage STRICT par id / patron_id (JAMAIS par téléphone ou nom).
+ * Tri déterministe : Principale en premier, puis plus anciennes sous-boutiques.
  */
 export async function getOwnerStores(ownerOrAnyStoreId: string): Promise<Patron[]> {
   try {
@@ -125,14 +193,18 @@ export async function getOwnerStores(ownerOrAnyStoreId: string): Promise<Patron[
 
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       try {
-        if (!target && mainStoreId.startsWith('btq_sub_')) {
-          const { data: subRow } = await supabase
+        // Vérifie la vraie fiche Supabase de l'ID demandé si ce n'est pas déjà un ID principal certain
+        if (ownerOrAnyStoreId && (ownerOrAnyStoreId.startsWith('btq_sub_') || mainStoreId !== ownerOrAnyStoreId)) {
+          const { data: selfRow } = await supabase
             .from('boutiques')
-            .select('patron_id')
-            .eq('id', mainStoreId)
+            .select('id, patron_id')
+            .eq('id', ownerOrAnyStoreId)
             .maybeSingle();
-          if (subRow?.patron_id) {
-            mainStoreId = subRow.patron_id;
+          if (selfRow?.id) {
+            mainStoreId =
+              selfRow.patron_id && selfRow.patron_id !== selfRow.id
+                ? selfRow.patron_id
+                : selfRow.id;
           }
         }
         const { data: remoteBtqs } = await supabase
@@ -142,6 +214,8 @@ export async function getOwnerStores(ownerOrAnyStoreId: string): Promise<Patron[
 
         if (remoteBtqs && remoteBtqs.length > 0) {
           for (const b of remoteBtqs) {
+            // Garde-fou strict : n'accepte que les lignes appartenant explicitement à mainStoreId
+            if (b.id !== mainStoreId && b.patron_id !== mainStoreId) continue;
             const mapped = boutiqueToPatron(b);
             const isSub = b.id !== mainStoreId;
             mapped.type = isSub ? 'SUB' : 'MAIN';
@@ -168,15 +242,18 @@ export async function getOwnerStores(ownerOrAnyStoreId: string): Promise<Patron[
         (p as any).patron_id === mainStoreId
     );
 
-    const mainStore = stores.find((s) => s.id === mainStoreId) || stores[0];
+    const sortedStores = sortOwnerStoresDeterministically(stores, mainStoreId);
+    const mainStore = sortedStores.find((s) => s.id === mainStoreId) || sortedStores[0];
     const ownerPlan = mainStore ? getEffectivePlanSync(mainStore) : 'essai';
     const ownerMaxBoutiques = getLimites(ownerPlan).maxBoutiques;
     const ownerIsPro = ownerPlan === 'pro';
 
-    return stores.map((s) => ({
+    return sortedStores.map((s) => ({
       ...s,
       type: s.id !== mainStoreId ? ('SUB' as const) : ('MAIN' as const),
       parentId: s.id !== mainStoreId ? mainStoreId : null,
+      ownerId: mainStoreId,
+      patron_id: mainStoreId,
       maxBoutiques: ownerMaxBoutiques,
       isProActive: ownerIsPro,
     }));

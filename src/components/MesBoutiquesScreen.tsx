@@ -21,6 +21,7 @@ import {
   isProActive,
   canUseMultiBoutique,
   getOwnerStores,
+  partitionStoresByPlanLimit,
   getTotalArticleCount,
   getTotalEmployeeCount,
   createSubBoutique,
@@ -79,7 +80,12 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
   const maxArticles = isPro ? PRO_MAX_ARTICLES : hasMultiBoutique ? POPULAIRE_AVANCE_MAX_ARTICLES : 150;
   const maxEmployees = isPro ? PRO_MAX_EMPLOYEES : hasMultiBoutique ? POPULAIRE_AVANCE_MAX_EMPLOYEES : 5;
   const planBadgeLabel = isPro ? 'PRO PREMIUM' : hasMultiBoutique ? 'POPULAIRE AVANCÉ' : 'MULTI-BOUTIQUE';
-  const mainStoreId = patron.parentId || patron.ownerId || patron.id;
+  const mainStoreId = patron.parentId || patron.ownerId || (patron as any).patron_id || patron.id;
+  const { allowedStores, hiddenStores } = partitionStoresByPlanLimit(
+    stores,
+    maxBoutiques,
+    mainStoreId
+  );
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -413,11 +419,11 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
 
           <div className="flex items-baseline justify-between">
             <p className="text-2xl sm:text-3xl font-black text-gray-900">
-              {stores.length} <span className="text-sm font-bold text-gray-400">/ {maxBoutiques}</span>
+              {allowedStores.length} <span className="text-sm font-bold text-gray-400">/ {maxBoutiques}</span>
             </p>
             <span className="text-xs font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
-              {maxBoutiques - stores.length > 0
-                ? `+${maxBoutiques - stores.length} possible`
+              {maxBoutiques - allowedStores.length > 0
+                ? `+${maxBoutiques - allowedStores.length} possible`
                 : 'Plein'}
             </span>
           </div>
@@ -426,7 +432,7 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
             <div
               className="h-full bg-emerald-500 transition-all rounded-full"
               style={{
-                width: `${Math.min(100, Math.round((stores.length / maxBoutiques) * 100))}%`,
+                width: `${Math.min(100, Math.round((allowedStores.length / maxBoutiques) * 100))}%`,
               }}
             />
           </div>
@@ -469,10 +475,41 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
         )}
       </div>
 
+      {/* BANDEAU INFORMATIF SI BOUTIQUES MASQUÉES SUITE À DESCENTE DE FORFAIT */}
+      {hiddenStores.length > 0 && (
+        <div className="p-4 sm:p-5 rounded-3xl bg-amber-50 border-2 border-amber-300 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="text-sm font-black">
+                {hiddenStores.length} boutique{hiddenStores.length > 1 ? 's' : ''} supplémentaire{hiddenStores.length > 1 ? 's' : ''} masquée{hiddenStores.length > 1 ? 's' : ''} suite au changement de forfait
+              </p>
+              <p className="text-xs font-semibold text-amber-900 leading-relaxed">
+                Votre forfait actuel autorise {maxBoutiques} boutique{maxBoutiques > 1 ? 's' : ''} (boutique principale + plus ancienne{maxBoutiques > 2 ? 's' : ''}). Toutes les données des autres boutiques sont conservées en sécurité et réapparaîtront immédiatement si vous passez à un forfait supérieur.
+              </p>
+            </div>
+          </div>
+          {onOpenSubscriptionModal && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenSubscriptionModal(
+                  'pro',
+                  `Passez à Boutique Pro Premium pour réactiver vos ${stores.length} boutiques sans perte de données`
+                )
+              }
+              className="px-4 py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs whitespace-nowrap shadow-sm transition cursor-pointer shrink-0"
+            >
+              Réactiver mes boutiques
+            </button>
+          )}
+        </div>
+      )}
+
       {/* BOUTON GROS : + AJOUTER UNE BOUTIQUE */}
       <div className="flex items-center justify-between pt-2">
         <h3 className="text-lg sm:text-xl font-black text-gray-900">
-          Tes points de vente ({stores.length} / {maxBoutiques}) :
+          Tes points de vente ({allowedStores.length} / {maxBoutiques}) :
         </h3>
 
         <button
@@ -494,9 +531,9 @@ export const MesBoutiquesScreen: React.FC<MesBoutiquesScreenProps> = ({
         </button>
       </div>
 
-      {/* LISTE DES BOUTIQUES */}
+      {/* LISTE DES BOUTIQUES AUTORISÉES PAR LE FORFAIT ACTIF */}
       <div className="grid grid-cols-1 gap-3.5">
-        {stores.map((store, idx) => {
+        {allowedStores.map((store, idx) => {
           const isMain = store.type === 'MAIN' || !store.parentId;
           const stats = storeStats[store.id] || { articles: 0, employes: 0 };
           const isCurrentDevice = deviceInfo.storeId === store.id;
